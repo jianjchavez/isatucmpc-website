@@ -93,6 +93,20 @@ describe('page sources', () => {
     expect(src).toContain('-webkit-text-security: disc');
     expect(src).toContain('id="tf-phrase-show"');
   });
+  it('the follow-up sign-in and reply forms each carry Turnstile and post its token, reset after each attempt', () => {
+    const src = comps[1][1];
+    const markup = src.slice(0, src.indexOf('<script>'));
+    const sitekey = comps[0][1].match(/class="cf-turnstile" data-sitekey="([^"]+)"/)![1];
+    for (const id of ['tf-form', 'tf-reply']) {
+      const form = markup.match(new RegExp(`<form id="${id}"[\\s\\S]*?</form>`))![0];
+      expect(form, id).toContain(`<div class="cf-turnstile" data-sitekey="${sitekey}"></div>`);
+    }
+    const script = src.slice(src.indexOf('<script>'));
+    expect(script).toMatch(/postJson\('\/follow-up', \{ turnstile/);
+    expect(script).toMatch(/postJson\('\/follow-up\/messages', \{\s*turnstile/);
+    expect(script.match(/resetTurnstile\(/g)!.length).toBeGreaterThanOrEqual(2);
+    expect(src).not.toMatch(/Too many attempts|423/);
+  });
   it('the done screen clears the code and phrase on pagehide', () => {
     expect(comps[0][1]).toMatch(/addEventListener\('pagehide'[\s\S]{0,200}tl-code[\s\S]{0,120}tl-phrase/);
   });
@@ -109,6 +123,9 @@ describe('page sources', () => {
 describe.skipIf(!built)('built tip line pages', () => {
   const report = built ? readFileSync(REPORT, 'utf8') : '';
   const follow = built ? readFileSync(FOLLOW, 'utf8') : '';
+  it('the follow-up page loads the Turnstile script', () => {
+    expect(follow).toContain('https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit');
+  });
   it('ethics-tipline page has no cloudflareinsights script', () => {
     for (const html of [report, follow]) {
       expect(html).not.toMatch(/<script[^>]*cloudflareinsights/);

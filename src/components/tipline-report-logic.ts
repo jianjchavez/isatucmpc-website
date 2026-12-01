@@ -95,9 +95,9 @@ const STATUS: Record<string, string> = {
 };
 export const statusLabel = (s: string): string => STATUS[s] ?? s;
 
-export function followUpError(status: number): string {
+export function followUpError(status: number, error?: string): string {
   if (status === 401) return 'The code or phrase is not right. Please check both and try again.';
-  if (status === 423) return 'Too many attempts; try again in an hour.';
+  if (status === 400 && error === 'turnstile-failed') return 'The security check failed. Please try again.';
   if (status === 429) return 'Too many requests. Please wait a minute and try again.';
   if (status === 409) return 'This case cannot take more replies. Please send a new report.';
   if (status === 413) return 'The files are too large.';

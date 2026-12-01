@@ -14,7 +14,7 @@ const RESEND = 'https://api.resend.com/emails';
 const PASSWORD = 'correct horse battery staple';
 const PASSPHRASE = 'apple river stone cloud lamp';
 const TABLES = ['tip_cases', 'tip_case_keys', 'tip_reporter_keys', 'tip_messages', 'tip_notes', 'tip_files', 'tip_upload_tokens',
-  'tip_counters', 'tip_members', 'tip_invites', 'tip_grants', 'tip_blocks', 'tip_followup_guards']; // tip_events is append-only
+  'tip_counters', 'tip_members', 'tip_invites', 'tip_grants', 'tip_blocks']; // tip_events is append-only
 const REPORT = 'E2E-REPORT the treasurer kept the receipts';
 const MESSAGE = 'E2E-MESSAGE the committee is looking into it';
 const FILE = new TextEncoder().encode('E2E-FILE bytes of the attached ledger scan');
@@ -221,7 +221,7 @@ describe('ethics tip line end to end', () => {
     await json(await call('POST', `/cases/${caseId}/messages`, { body: await seal(aCk, enc(MESSAGE)) }, a.token), 201);
     const salts = await json<{ authSalt: string; wrapSalt: string }>(await call('POST', '/follow-up/salts', { code: submitted.code }));
     const thread = await json<any>(await call('POST', '/follow-up',
-      { code: submitted.code, authToken: await phraseAuthToken(phrase, salts.authSalt) }));
+      { turnstile: 'test-turnstile-token', code: submitted.code, authToken: await phraseAuthToken(phrase, salts.authSalt) }));
     const rPriv = await unprotectWithPhrase(thread.wrappedPriv, phrase);
     const rCk = await unwrapContentKey(thread.reporterKey, caseId, rPriv);
     const fromMember = thread.messages.filter((m: any) => m.author === 'member');
@@ -264,7 +264,7 @@ describe('ethics tip line end to end', () => {
 
     // 9b. Nothing the server stored is readable: no tip_* row and no R2 object holds the report, message or file text.
     const tables = (await env.TIP_DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'tip_%'").all<{ name: string }>()).results;
-    expect(tables.length).toBeGreaterThanOrEqual(15);
+    expect(tables.length).toBeGreaterThanOrEqual(14);
     let stored = '';
     for (const { name } of tables) {
       const rows = (await env.TIP_DB.prepare(`SELECT * FROM ${name}`).all()).results;
@@ -304,7 +304,7 @@ describe('ethics tip line end to end', () => {
     for (const k of ['open', 'file_open', 'print', 'message', 'grant', 'revoke', 'status', 'dispose_request', 'dispose']) expect(kinds, k).toContain(k);
     // The reporter can no longer follow up and a disposed case is gone from the viewer.
     // A disposed code answers exactly like an unknown one.
-    const gone = await call('POST', '/follow-up', { code: submitted.code, authToken: await phraseAuthToken(phrase, salts.authSalt) });
+    const gone = await call('POST', '/follow-up', { turnstile: 'test-turnstile-token', code: submitted.code, authToken: await phraseAuthToken(phrase, salts.authSalt) });
     expect(gone.status).toBe(401);
     expect(await gone.json()).toEqual({ error: 'unauthorized' });
     const goneCase = await call('GET', `/cases/${caseId}`, undefined, a2.token);

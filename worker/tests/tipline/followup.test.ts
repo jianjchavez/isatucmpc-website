@@ -10,9 +10,10 @@ import {
 const ORIGIN = 'https://isatucmpc.coop';
 const API = 'https://forms.isatucmpc.coop/api/tipline';
 const RESEND = 'https://api.resend.com/emails';
+const SITEVERIFY = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 const MARKER = 'PLAINTEXT-MARKER-91c2 the reply about the canteen';
 const CODE = 'WB-2026-007';
-const TABLES = ['tip_cases', 'tip_case_keys', 'tip_reporter_keys', 'tip_messages', 'tip_files', 'tip_upload_tokens', 'tip_members', 'tip_followup_guards']; // tip_events is append-only
+const TABLES = ['tip_cases', 'tip_case_keys', 'tip_reporter_keys', 'tip_messages', 'tip_files', 'tip_upload_tokens', 'tip_members']; // tip_events is append-only
 
 const b64 = (u: Uint8Array) => btoa(String.fromCharCode(...u)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const enc = (s: string) => new TextEncoder().encode(s);
@@ -20,6 +21,8 @@ const dec = (u: Uint8Array) => new TextDecoder().decode(u);
 
 let vault: Awaited<ReturnType<typeof generateKeyPair>>;
 let rateOk: boolean;
+let turnstileOk: boolean;
+const verified: URLSearchParams[] = [];
 const rlKeys: string[] = [];
 const emails: { to: string[]; subject: string; html: string }[] = [];
 const pending: Promise<unknown>[] = [];
@@ -36,7 +39,11 @@ const bindings = () => ({
   PUBLIC_RL: { limit: async ({ key }: { key: string }) => { rlKeys.push(key); return { success: rateOk }; } },
 });
 
-const post = (path: string, body: unknown) =>
+/** Sign-in and reply carry a Turnstile token, as the page sends them; a body that names its own `turnstile` keeps it. */
+const withTurnstile = (path: string, body: unknown) =>
+  path !== '/follow-up/salts' && body && typeof body === 'object' && !Object.hasOwn(body, 'turnstile') ? { ...body, turnstile: 'test-turnstile-token' } : body;
+const post = (path: string, body: unknown) => postRaw(path, withTurnstile(path, body));
+const postRaw = (path: string, body: unknown) =>
   worker.fetch(new Request(`${API}${path}`, {
     method: 'POST',
     headers: { origin: ORIGIN, 'cf-connecting-ip': '203.0.113.9', 'content-type': 'application/json' },
@@ -75,7 +82,6 @@ async function tokenFor(code: string, phrase: string) {
   return { salts, authToken: await phraseAuthToken(phrase, salts.authSalt) };
 }
 
-const guard = () => env.TIP_DB.prepare('SELECT failed_attempts, locked_until FROM tip_followup_guards').first();
 const wrongToken = () => b64(crypto.getRandomValues(new Uint8Array(32)));
 const putFile = (caseId: string, slot: number, token: string, bytes: Uint8Array<ArrayBuffer>) =>
   worker.fetch(new Request(`${API}/reports/${caseId}/files/${slot}`, {
@@ -95,11 +101,14 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   rateOk = true;
+  turnstileOk = true;
+  verified.length = 0;
   rlKeys.length = 0;
   pending.length = 0;
   emails.length = 0;
   vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
     const url = String(input instanceof Request ? input.url : input);
+    if (url === SITEVERIFY) { verified.push(new URLSearchParams(String(init?.body))); return Response.json({ success: turnstileOk }); }
     if (url === RESEND) { emails.push(JSON.parse(String(init?.body))); return Response.json({ id: 'test' }); }
     throw new Error(`Unexpected outbound call ${url}`);
   }));
@@ -135,44 +144,60 @@ describe('reporter follow-up', () => {
     expect(rlKeys).toEqual(['tipfu:203.0.113.9', 'tipfu:203.0.113.9']);
   });
 
-  it('wrong token 401 and counts', async () => {
+  it('wrong token 401', async () => {
     await makeCase();
     const res = await post('/follow-up', { code: CODE, authToken: b64(crypto.getRandomValues(new Uint8Array(32))) });
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({ error: 'unauthorized' });
-    expect(await guard()).toEqual({ failed_attempts: 1, locked_until: null });
   });
 
-  it('success resets the failure count', async () => {
-    const { phrase } = await makeCase();
-    await post('/follow-up', { code: CODE, authToken: 'wrong-token' });
+  it('50 wrong tokens in a row never block the right one (no per-code lock)', async () => {
+    const { ck, phrase } = await makeCase();
+    for (let i = 0; i < 50; i++) expect((await post('/follow-up', { code: CODE, authToken: wrongToken() })).status).toBe(401);
+    for (let i = 0; i < 5; i++) {
+      expect((await post('/follow-up/messages', { code: CODE, authToken: wrongToken(), body: { iv: 'AAAAAAAAAAAAAAAA', ct: 'abc' }, filesExpected: 0 })).status).toBe(401);
+    }
     const { authToken } = await tokenFor(CODE, phrase);
     expect((await post('/follow-up', { code: CODE, authToken })).status).toBe(200);
-    expect(await guard()).toEqual({ failed_attempts: 0, locked_until: null });
+    expect((await post('/follow-up/messages', { code: CODE, authToken, body: await seal(ck, enc('later')), filesExpected: 0 })).status).toBe(201);
+    // Nothing about failed attempts is kept anywhere.
+    const tables = (await env.TIP_DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tip_followup_guards'").all()).results;
+    expect(tables).toEqual([]);
   });
 
-  it('10 failures lock for one hour, then unlock', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    const start = new Date('2026-12-03T00:00:00Z');
-    vi.setSystemTime(start);
+  it('20 parallel wrong guesses are all a plain 401, and the right token still works', async () => {
     const { phrase } = await makeCase();
+    const statuses = await Promise.all(Array.from({ length: 20 }, async () => (await post('/follow-up', { code: CODE, authToken: wrongToken() })).status));
+    expect(statuses).toEqual(Array(20).fill(401));
     const { authToken } = await tokenFor(CODE, phrase);
-    for (let i = 1; i <= 9; i++) expect((await post('/follow-up', { code: CODE, authToken: `wrong${i}` })).status).toBe(401);
-    const tenth = await post('/follow-up', { code: CODE, authToken: 'wrong10' });
-    expect(tenth.status).toBe(423);
-    expect(await tenth.json()).toEqual({ error: 'locked' });
-    expect(await env.TIP_DB.prepare('SELECT locked_until FROM tip_followup_guards').first('locked_until'))
-      .toBe(new Date(start.getTime() + 3600_000).toISOString());
-    // Locked even with the right token, and replies are refused too.
-    vi.setSystemTime(new Date(start.getTime() + 59 * 60_000));
-    expect((await post('/follow-up', { code: CODE, authToken })).status).toBe(423);
-    expect((await post('/follow-up/messages', { code: CODE, authToken, body: { iv: 'AAAAAAAAAAAAAAAA', ct: 'abc' }, filesExpected: 0 })).status).toBe(423);
-    // After the hour the right token works and the count starts over.
-    vi.setSystemTime(new Date(start.getTime() + 61 * 60_000));
     expect((await post('/follow-up', { code: CODE, authToken })).status).toBe(200);
-    expect(await guard()).toEqual({ failed_attempts: 0, locked_until: null });
-    // A fresh failure after an expired lock counts from one, not eleven.
-    expect((await post('/follow-up', { code: CODE, authToken: 'wrong' })).status).toBe(401);
+  });
+
+  it('sign-in and reply need a valid Turnstile token (no remoteip); a failure has no DB effect', async () => {
+    const { caseId, ck, phrase } = await makeCase();
+    const { authToken } = await tokenFor(CODE, phrase);
+    expect(verified).toHaveLength(0); // salts never call siteverify
+    const reply = async () => ({ code: CODE, authToken, body: await seal(ck, enc(MARKER)), filesExpected: 2 });
+    for (const [path, body] of [['/follow-up', { code: CODE, authToken }], ['/follow-up/messages', await reply()]] as const) {
+      const missing = await post(path, { ...body, turnstile: '' });
+      expect(missing.status, path).toBe(400);
+      expect(await missing.json()).toEqual({ error: 'turnstile-failed' });
+      const absent = await postRaw(path, body);
+      expect(absent.status, path).toBe(400);
+      expect(await absent.json()).toEqual({ error: 'invalid-body' });
+      turnstileOk = false;
+      const rejected = await post(path, body);
+      expect(rejected.status, path).toBe(400);
+      expect(await rejected.json()).toEqual({ error: 'turnstile-failed' });
+      turnstileOk = true;
+    }
+    expect(verified.map(v => [...v.keys()].sort())).toEqual([['response', 'secret'], ['response', 'secret']]);
+    expect(verified[0].get('response')).toBe('test-turnstile-token');
+    await flush();
+    expect(await env.TIP_DB.prepare("SELECT COUNT(*) AS n FROM tip_messages WHERE author = 'reporter'").first('n')).toBe(0);
+    expect(await env.TIP_DB.prepare('SELECT COUNT(*) AS n FROM tip_upload_tokens').first('n')).toBe(0);
+    expect(await env.TIP_DB.prepare('SELECT COUNT(*) AS n FROM tip_events WHERE case_id = ?').bind(caseId).first('n')).toBe(0);
+    expect(emails).toHaveLength(0);
   });
 
   it('unknown code gets stable fake salts of the same shape', async () => {
@@ -193,7 +218,9 @@ describe('reporter follow-up', () => {
     const unknown = await post('/follow-up', { code: 'WB-2026-900', authToken: await phraseAuthToken(phrase, fake1.authSalt) });
     const wrong = await post('/follow-up', { code: CODE, authToken: 'wrong' });
     expect(unknown.status).toBe(401);
-    expect(await unknown.json()).toEqual(await wrong.json());
+    expect(wrong.status).toBe(401);
+    expect(await unknown.text()).toBe(await wrong.text());
+    expect([...unknown.headers]).toEqual([...wrong.headers]);
   });
 
   it('a fake-salt secret shorter than 32 characters answers 503 not-configured', async () => {
@@ -201,7 +228,7 @@ describe('reporter follow-up', () => {
     for (const path of ['/follow-up/salts', '/follow-up']) {
       const res = await worker.fetch(new Request(`${API}${path}`, {
         method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' },
-        body: JSON.stringify(path === '/follow-up' ? { code: CODE, authToken: 'AAAA' } : { code: CODE }),
+        body: JSON.stringify(withTurnstile(path, path === '/follow-up' ? { code: CODE, authToken: 'AAAA' } : { code: CODE })),
       }), { ...bindings(), TIPLINE_FAKE_SALT_SECRET: 'x'.repeat(31) }, ctx);
       expect(res.status, path).toBe(503);
       expect(await res.json()).toEqual({ error: 'not-configured' });
@@ -256,25 +283,12 @@ describe('reporter follow-up', () => {
     expect(emails).toHaveLength(0);
   });
 
-  it('unknown code locks after 10 failures exactly like a known one', async () => {
-    for (let i = 1; i <= 9; i++) expect((await post('/follow-up', { code: 'WB-2026-900', authToken: wrongToken() })).status).toBe(401);
-    const tenth = await post('/follow-up', { code: 'WB-2026-900', authToken: wrongToken() });
-    expect(tenth.status).toBe(423);
-    expect(await tenth.json()).toEqual({ error: 'locked' });
-    expect((await post('/follow-up', { code: 'WB-2026-900', authToken: wrongToken() })).status).toBe(423);
-    expect(await guard()).toMatchObject({ failed_attempts: 10 });
-  });
-
-  it('20 parallel wrong guesses: 9 x 401 then 423s, lock set at 10', async () => {
-    const { phrase } = await makeCase();
-    const statuses = await Promise.all(Array.from({ length: 20 }, async () => (await post('/follow-up', { code: CODE, authToken: wrongToken() })).status));
-    expect(statuses.filter(s => s === 401)).toHaveLength(9);
-    expect(statuses.filter(s => s === 423)).toHaveLength(11);
-    const g = await guard();
-    expect(g!.failed_attempts).toBe(10);
-    expect(g!.locked_until).not.toBeNull();
-    const { authToken } = await tokenFor(CODE, phrase);
-    expect((await post('/follow-up', { code: CODE, authToken })).status).toBe(423);
+  it('an unknown code never locks either: 30 failures, still the same 401', async () => {
+    for (let i = 0; i < 30; i++) {
+      const res = await post('/follow-up', { code: 'WB-2026-900', authToken: wrongToken() });
+      expect(res.status).toBe(401);
+      expect(await res.json()).toEqual({ error: 'unauthorized' });
+    }
   });
 
   it("case A's code with case B's valid token is 401", async () => {

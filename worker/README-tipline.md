@@ -230,9 +230,9 @@ For lost keys or a whole committee replaced. The vault private key is the 24 wor
 - **Backups after disposal.** D1 Time Travel keeps earlier states of the database (including disposed ciphertext, still
   sealed) for its retention window (30 days on the paid plan, 7 on the free plan). Disposal is complete once that window
   has passed; the register should note the date.
-- **Follow-up lockout.** Ten wrong tries lock a reference code for one hour. Codes are sequential (`WB-2026-001`, …), so
-  anyone can lock a reporter out of the follow-up page for an hour without knowing the phrase. Nothing is revealed; if a
-  reporter says they are locked out, they can wait an hour or use another channel.
+- **Follow-up sign-in.** Signing in to the follow-up page and each reply pass Turnstile (the same `TURNSTILE_SECRET` as
+  the report form) and the per-IP rate limit. There is no per-code lockout, so nobody can keep a reporter out by failing
+  on purpose with their (sequential) reference code; the six-word phrase (about 66 bits) makes guessing infeasible.
 - **Cron triggers.** The Worker now has two cron triggers (`0 18 * * *` PMES, `0 0 * * *` tip line). Before the deploy in
   step 6, check the account's cron-trigger limit for its plan (Cloudflare Workers limits page) against the triggers
   already used by all Workers on the account; a deploy over the limit fails.

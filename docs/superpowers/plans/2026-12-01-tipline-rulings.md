@@ -73,3 +73,4 @@ Decisions made during the subagent build of plan `2026-12-01-tipline.md` on bran
 - second Ethics member's invite is operator-issued (tipline-bootstrap.mjs --member, issued_by NULL) so a lone Chair can activate them under the issuer rule — the operator is already the trust root and fingerprints are posted — cost if wrong: one operator-made invite.
 - vault recovery --activate (Board-authorized, logged "vault-recovery") may activate without a second member — recovery is by definition the no-quorum case.
 - Activate button still shown to the invite issuer; Worker refuses with a clear message — acceptable UI wart.
+- REVISED (owner 2026-12-01): follow-up per-code lockout removed (sequential codes made it a denial-of-service against reporters); Turnstile now required on every follow-up sign-in and reply, plus the per-IP rate limit; the 66-bit phrase makes guessing infeasible.

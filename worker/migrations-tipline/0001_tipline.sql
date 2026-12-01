@@ -41,15 +41,6 @@ CREATE TABLE tip_reporter_keys (
   auth_hash BLOB NOT NULL
 );
 
--- Follow-up lockout per reference code, known or unknown, so a lock never reveals that a code exists.
--- key_hash = hex HMAC-SHA-256(TIPLINE_FAKE_SALT_SECRET, "guard|" + code); never the code itself.
-CREATE TABLE tip_followup_guards (
-  key_hash TEXT PRIMARY KEY,
-  failed_attempts INTEGER NOT NULL DEFAULT 0,
-  locked_until TEXT,
-  updated_at TEXT                            -- last attempt; the daily cron prunes idle unlocked rows after 24 h
-);
-
 CREATE TABLE tip_messages (
   id TEXT PRIMARY KEY,
   case_id TEXT NOT NULL,

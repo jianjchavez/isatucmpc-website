@@ -83,9 +83,10 @@ describe('reportOutcome', () => {
 });
 
 describe('follow-up helpers', () => {
-  it('maps 401 and 423 to plain messages', () => {
+  it('maps 401, a failed security check and 429 to plain messages; there is no lockout message', () => {
     expect(followUpError(401)).toMatch(/code or phrase/i);
-    expect(followUpError(423)).toBe('Too many attempts; try again in an hour.');
+    expect(followUpError(400, 'turnstile-failed')).toBe('The security check failed. Please try again.');
+    expect(followUpError(423)).not.toMatch(/attempts|hour/i);
     expect(followUpError(429)).toMatch(/too many requests/i);
   });
   it('labels each case status', () => {

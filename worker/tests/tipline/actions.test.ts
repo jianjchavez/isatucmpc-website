@@ -14,7 +14,7 @@ const SECRET = 'test-tipline-session-secret-32-chars-min';
 const DAY = 86_400_000;
 const TABLES = [
   'tip_cases', 'tip_case_keys', 'tip_reporter_keys', 'tip_members', 'tip_files', 'tip_messages', 'tip_notes', 'tip_step_asides',
-  'tip_blocks', 'tip_grants', 'tip_upload_tokens', 'tip_followup_guards',
+  'tip_blocks', 'tip_grants', 'tip_upload_tokens',
 ];
 const enc = (s: string) => new TextEncoder().encode(s);
 
@@ -618,19 +618,18 @@ describe('reminders', () => {
     for (const s of spies) expect(s).not.toHaveBeenCalled();
   });
 
-  it('cron prunes idle unlocked follow-up guards only', async () => {
-    const now = new Date();
-    await env.TIP_DB.batch([
-      env.TIP_DB.prepare("INSERT INTO tip_followup_guards (key_hash, failed_attempts, locked_until, updated_at) VALUES ('old', 3, NULL, ?)").bind(ago(2)),
-      env.TIP_DB.prepare("INSERT INTO tip_followup_guards (key_hash, failed_attempts, locked_until, updated_at) VALUES ('recent', 3, NULL, ?)").bind(ago(0.5)),
-      env.TIP_DB.prepare("INSERT INTO tip_followup_guards (key_hash, failed_attempts, locked_until, updated_at) VALUES ('locked', 10, ?, ?)")
-        .bind(new Date(now.getTime() + 3600_000).toISOString(), ago(2)),
-      env.TIP_DB.prepare("INSERT INTO tip_followup_guards (key_hash, failed_attempts, locked_until, updated_at) VALUES ('expired', 10, ?, ?)")
-        .bind(ago(1.9), ago(2)),
-    ]);
-    await tiplineCron(cronEnv(), now);
-    const left = await env.TIP_DB.prepare('SELECT key_hash FROM tip_followup_guards ORDER BY key_hash').all<{ key_hash: string }>();
-    expect(left.results.map(r => r.key_hash)).toEqual(['locked', 'recent']);
+  it('cron touches no follow-up guard table (there is none)', async () => {
+    const seen: string[] = [];
+    const db = new Proxy(env.TIP_DB, {
+      get(t, p) {
+        const v = Reflect.get(t, p);
+        if (p === 'prepare') return (sql: string) => { seen.push(sql); return t.prepare(sql); };
+        return typeof v === 'function' ? v.bind(t) : v;
+      },
+    });
+    await tiplineCron({ ...cronEnv(), TIP_DB: db }, new Date());
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.join('\n')).not.toContain('tip_followup_guards');
   });
 
   it('no console output from tipline actions', async () => {

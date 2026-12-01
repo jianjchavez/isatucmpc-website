@@ -32,6 +32,7 @@ Anti-goals: report content in any email, log line, analytics event or plaintext 
 | The coop Gmail / Resend | Yes | Alerts carry only a reference code |
 | A curious committee member | Partly | Can read (that is the job) but every opening and print is logged and visible to the other members |
 | A committee member who is the subject of a report | Partly | The other members can block that member from the case (server refuses to serve it); the member still sees that a case exists |
+| Someone who knows or guesses a reference code (codes are sequential) | Yes | Without the six-word phrase (about 66 bits) the follow-up answers the same 401 as for an unknown code. Guessing is held back by Turnstile on every sign-in and reply plus the per-IP rate limit; there is no per-code lockout, so nobody can shut a reporter out by failing on purpose |
 | Cloudflare | Partly | Sees the reporter's IP at the edge as for any website; we store none of it |
 | The developer (who also serves as consultant) | **Partly — stated openly** | Cannot read stored reports. But whoever controls the website code could change the page to capture what is typed before it is sealed, or add a rogue key. Mitigations in 3.1. No web-delivered system fully removes this; it is the same limit as any online tip line run by the organization itself. |
 
@@ -53,7 +54,7 @@ Anti-goals: report content in any email, log line, analytics event or plaintext 
 
 ### 4.2 Reporter follow-up
 1. `/ethics-tipline/follow-up/`: enters code + phrase.
-2. Sees status (`received` Received, `assessment` Under assessment, `investigation` Under investigation, `reported` Reported to the Board, `closed` Closed), dates, and messages from the committee; can reply (up to 30 replies per case) and attach files to a reply (10 MB per reply, 50 MB per case). Replies are sealed the same way. Ten wrong tries lock a code for one hour (known and unknown codes alike).
+2. Sees status (`received` Received, `assessment` Under assessment, `investigation` Under investigation, `reported` Reported to the Board, `closed` Closed), dates, and messages from the committee; can reply (up to 30 replies per case) and attach files to a reply (10 MB per reply, 50 MB per case). Replies are sealed the same way. Sign-in and each reply pass Turnstile, as the report form does. There is no per-code lockout: codes are sequential, so a lock after failed tries would let anyone keep a reporter out (owner, 2026-12-01).
 
 ### 4.3 Committee member
 1. **Enrollment (once per term):** opens an invite link issued by the Ethics Committee Chair (or, for the first Chair, by the bootstrap in 4.5). Sets a sign-in password and, separately, a key passphrase (minimum 5 random words; the page generates a suggestion). The browser creates the member's key pair; the private key is wrapped with the passphrase and stored on the server; the passphrase never leaves the browser. The member's fingerprint is shown and must be read aloud and confirmed by another member before the key becomes active (4.4).
@@ -105,7 +106,7 @@ Public (rate-limited by IP through `PUBLIC_RL`, the IP never stored)
 - `GET /api/tipline/recipients` → `{ fingerprint, pub, role, kind: member | vault }` per active Ethics key plus the vault.
 - `POST /api/tipline/reports` → Turnstile token, client-chosen case id (UUID v4), category, relationship, sealed report, wrapped keys (exactly the active Ethics keys + vault + reporter key, re-checked inside the write batch: else `400 recipients-stale`), reporter key, `filesExpected` → `201 { code, caseId, uploads }`. `503 no-recipients` while no Ethics key is active.
 - `PUT /api/tipline/reports/:caseId/files/:slot` → raw ciphertext body, `x-upload-token` (one-time, 30 minutes) and `x-iv`.
-- `POST /api/tipline/follow-up/salts` (code → auth and wrap salts; stable fake salts for unknown codes), `POST /api/tipline/follow-up` (code + phrase-derived token → status, wrapped reporter key, sealed thread), `POST /api/tipline/follow-up/messages` (sealed reply + `filesExpected`).
+- `POST /api/tipline/follow-up/salts` (code → auth and wrap salts; stable fake salts for unknown codes), `POST /api/tipline/follow-up` (Turnstile token + code + phrase-derived token → status, wrapped reporter key, sealed thread), `POST /api/tipline/follow-up/messages` (Turnstile token + code + phrase-derived token + sealed reply + `filesExpected`). Sign-in and reply answer `400 turnstile-failed` without a valid Turnstile token (as intake), and the same `401 unauthorized` for an unknown code and a wrong token (constant-time compare). No per-code lockout; `salts` needs no Turnstile (it reveals nothing).
 
 Committee (signed bearer token, 8 hours; status re-read on every request)
 - `POST /auth/enroll` (invite token bound to a username), `POST /auth/login`, `POST /invites`, `GET /members`, `POST /members/:id/activate` (re-sealed CK bundle), `POST /members/:id/deactivate`.
@@ -123,7 +124,7 @@ Logging rules: no `console.*` of bodies, headers or IPs in tipline code; the onE
 ### 8.1 D1 (database `isatucmpc-tipline`, binding `TIP_DB`, separate from PMES; schema `worker/migrations-tipline/0001_tipline.sql`)
 - `tip_cases(id, code UNIQUE, received_at, channel, category, relationship, status ∈ received|assessment|investigation|reported|closed, acknowledged_at, assessed_at, opened_investigation_at, reported_to_board_at, feedback_at, closed_at, disposed_at, logged_by_member_id, report_ct, report_iv, files_expected)`; files received is derived from `tip_files`.
 - `tip_case_keys(case_id, recipient_fingerprint, recipient_kind ∈ member|vault|reporter, wrapped_ck, eph_pub)`, PK (case_id, recipient_fingerprint).
-- `tip_reporter_keys(case_id, wrapped_priv, wrap_salt, auth_salt, auth_hash)`; `tip_followup_guards(key_hash, failed_attempts, locked_until, updated_at)` keyed by HMAC of the code, for known and unknown codes.
+- `tip_reporter_keys(case_id, wrapped_priv, wrap_salt, auth_salt, auth_hash)`.
 - `tip_messages(id, case_id, author ∈ reporter|member, member_id, created_at, body_ct, iv)`; `tip_notes` the same, members only; `tip_files(id, case_id, message_id, r2_key UNIQUE, size, iv, created_at)`; `tip_upload_tokens(token_hash, case_id, message_id, slot, expires_at, used_at)`.
 - `tip_members(id, username, display_name, display_role, alert_email, role ∈ ethics|audit, password_hash, password_salt, pub_key, fingerprint UNIQUE, wrapped_priv, priv_salt, status ∈ invited|pending|active|inactive, activated_by, activated_at, deactivated_at, replaces_member_id, invited_by)`; one active and one pending row per username.
 - `tip_invites(id, token_hash, role, display_role, username, replaces_member_id, activate_on_enroll, issued_by, expires_at, used_at)`; `issued_by` NULL only for bootstrap invites.

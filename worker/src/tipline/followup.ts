@@ -1,19 +1,20 @@
 // Reporter follow-up (spec 4.2, 7): the reporter returns with the reference code and the secret
 // phrase. The phrase never reaches the server: the browser derives an auth token from it with the
 // case's auth salt. Unknown codes get stable fake salts and the same 401 as a wrong token.
+// Sign-in and replies need a Turnstile token plus the per-IP rate limit; there is no per-code lock (codes are
+// sequential, so a lock would let anyone shut a reporter out), and the 66-bit phrase makes guessing infeasible.
 // Never log a body, a header or the client address in this file.
 import type { Context } from 'hono';
 import type { TiplineEnv } from './env';
 import { alertNewReply } from './alerts';
 import { secretOk } from './auth';
+import { verifyTurnstile } from '../turnstile';
 import { b64, inBackground, issueUploads, iv, MAX_FILES, MAX_REPORT_CT, SALT_BYTES, sha256Hex, shape } from './intake';
 
 type Env = TiplineEnv & { TIP_DB: D1Database };
 type C = Context<{ Bindings: TiplineEnv }>;
 
-const MAX_FAILURES = 10;
 const MAX_REPLIES = 30;
-const LOCK_MS = 3600_000;
 const CODE = /^WB-\d{4}-\d{3,6}$/;
 
 const env = (c: C) => c.env as Env;
@@ -30,15 +31,13 @@ async function readJson(c: C): Promise<unknown> {
 }
 
 /** HMAC-SHA-256(TIPLINE_FAKE_SALT_SECRET, "<purpose>|<code>"). */
-async function mac(secret: string, purpose: 'auth' | 'wrap' | 'guard', code: string): Promise<Uint8Array> {
+async function mac(secret: string, purpose: 'auth' | 'wrap', code: string): Promise<Uint8Array> {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${purpose}|${code}`)));
 }
 
 /** Fake salt for an unknown code: the HMAC cut to the real salt length. */
 const fakeSalt = async (secret: string, purpose: 'auth' | 'wrap', code: string) => toB64((await mac(secret, purpose, code)).slice(0, SALT_BYTES));
-const guardKey = async (secret: string, code: string) =>
-  Array.from(await mac(secret, 'guard', code), b => b.toString(16).padStart(2, '0')).join('');
 
 function sameHex(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
@@ -56,37 +55,21 @@ const findCase = (e: Env, code: string) => e.TIP_DB.prepare(`SELECT k.case_id, c
     k.wrapped_priv, k.wrap_salt, k.auth_salt, k.auth_hash
   FROM tip_cases c JOIN tip_reporter_keys k ON k.case_id = c.id WHERE c.code = ? AND c.disposed_at IS NULL`).bind(code).first<CaseRow>();
 
-/** Checks the token. Failures are counted per code in tip_followup_guards, for known and unknown
- *  codes alike, with one atomic upsert each, so a lock reveals nothing. Returns the case or the error. */
+/** Checks Turnstile (no remoteip, as intake), then the token in constant time. Unknown code and wrong token give the
+ *  same 401. Returns the case or the error. */
 async function authenticate(c: C, body: Record<string, unknown>): Promise<CaseRow | Response> {
   const e = env(c);
+  if (!body.turnstile || !(await verifyTurnstile(e.TURNSTILE_SECRET, body.turnstile as string))) return c.json({ error: 'turnstile-failed' }, 400);
   if (!secretOk(e.TIPLINE_FAKE_SALT_SECRET)) return c.json({ error: 'not-configured' }, 503);
-  const key = await guardKey(e.TIPLINE_FAKE_SALT_SECRET, body.code as string);
   const row = await findCase(e, body.code as string);
   const hash = await sha256Hex(body.authToken as string);
-  const now = new Date();
-  const nowIso = now.toISOString();
-  // A guard that is locked (lock not yet expired) is never touched.
-  const unlocked = 'WHERE locked_until IS NULL OR locked_until <= ?';
-  if (row && sameHex(hash, row.auth_hash)) {
-    const ok = await e.TIP_DB.prepare(`INSERT INTO tip_followup_guards (key_hash, failed_attempts, locked_until, updated_at) VALUES (?, 0, NULL, ?)
-      ON CONFLICT (key_hash) DO UPDATE SET failed_attempts = 0, locked_until = NULL, updated_at = excluded.updated_at ${unlocked} RETURNING key_hash`)
-      .bind(key, nowIso, nowIso).first();
-    return ok ? row : c.json({ error: 'locked' }, 423);
-  }
-  // An expired lock starts the count over.
-  const next = 'CASE WHEN locked_until IS NULL THEN failed_attempts + 1 ELSE 1 END';
-  const failed = await e.TIP_DB.prepare(`INSERT INTO tip_followup_guards (key_hash, failed_attempts, locked_until, updated_at) VALUES (?, 1, NULL, ?)
-    ON CONFLICT (key_hash) DO UPDATE SET failed_attempts = ${next}, locked_until = CASE WHEN ${next} >= ? THEN ? ELSE NULL END,
-      updated_at = excluded.updated_at
-    ${unlocked} RETURNING locked_until`)
-    .bind(key, nowIso, MAX_FAILURES, new Date(now.getTime() + LOCK_MS).toISOString(), nowIso).first<{ locked_until: string | null }>();
-  if (!failed || failed.locked_until) return c.json({ error: 'locked' }, 423);
+  if (row && sameHex(hash, row.auth_hash)) return row;
   return c.json({ error: 'unauthorized' }, 401);
 }
 
 const authShape = (b: unknown, extra: string[] = []): b is Record<string, unknown> =>
-  shape(b, ['code', 'authToken', ...extra]) && code(b.code) && b64(b.authToken, 128);
+  shape(b, ['turnstile', 'code', 'authToken', ...extra]) && typeof b.turnstile === 'string' && b.turnstile.length <= 2048
+  && code(b.code) && b64(b.authToken, 128);
 
 export async function getSalts(c: C) {
   const e = env(c);

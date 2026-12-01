@@ -1,5 +1,5 @@
-// Daily tip line housekeeping (spec 8.5, 9): deadline reminders to Ethics members, pruning of idle follow-up guards and
-// the R2 sweep that finishes disposals.
+// Daily tip line housekeeping (spec 8.5, 9): deadline reminders to Ethics members and the R2 sweep that finishes
+// disposals.
 // Reminders go once each per case (a `reminder` event with the deadline as detail is written before sending).
 // Emails carry the code and which deadline only. Never log anything here.
 import type { TiplineEnv } from './env';
@@ -43,9 +43,6 @@ export async function tiplineCron(env: CronEnv, now: Date): Promise<void> {
       // Next run tries again.
     }
   }
-  // Guards with no lock in force and no attempt in the last 24 hours carry no information worth keeping.
-  await db.prepare(`DELETE FROM tip_followup_guards WHERE (locked_until IS NULL OR locked_until <= ?1)
-    AND (updated_at IS NULL OR updated_at <= ?2)`).bind(at, new Date(now.getTime() - 86_400_000).toISOString()).run();
   await sweepDisposedFiles(env);
 }
 
