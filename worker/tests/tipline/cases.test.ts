@@ -255,18 +255,42 @@ describe('blocks', () => {
     expect(await listIds(t)).toEqual([]);
   });
 
-  it('only an active member can be the target of a block', async () => {
-    const a = await member();
-    const [p, gone] = [await member('ethics', 'pending'), await member()];
+  it('an inactive member cannot be the target of a block', async () => {
+    const [a, gone] = [await member(), await member()];
     const k = await makeCase([a]);
     await env.TIP_DB.prepare("UPDATE tip_members SET status = 'inactive' WHERE id = ?").bind(gone.id).run();
-    for (const t of [p, gone]) {
-      const res = await call('POST', `/cases/${k.id}/block`, a.token, { memberId: t.id });
-      expect(res.status).toBe(409);
-      expect(await res.json()).toEqual({ error: 'target-not-active' });
-    }
+    const res = await call('POST', `/cases/${k.id}/block`, a.token, { memberId: gone.id });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'target-not-active' });
     expect(await env.TIP_DB.prepare('SELECT 1 FROM tip_blocks').first()).toBeNull();
     expect(await events(k.id, 'block')).toEqual([]);
+  });
+
+  it('a pending new member can be pre-blocked and gets no key for that case at activation', async () => {
+    const [a, b] = [await member(), await member()];
+    const p = await member('ethics', 'pending');
+    const kx = await makeCase([a, b]);
+    const ky = await makeCase([a, b]);
+    await call('POST', `/cases/${kx.id}/block`, a.token, { memberId: p.id });
+    expect(await (await call('POST', `/cases/${kx.id}/block`, b.token, { memberId: p.id })).json()).toEqual({ effective: true });
+    const keyFor = async (kase: { id: string; ck: string }) => ({ caseId: kase.id, wrapped: await wrapContentKey(kase.ck, kase.id, p.kp) });
+    expect((await call('POST', `/members/${p.id}/activate`, a.token, { keys: [await keyFor(kx), await keyFor(ky)] })).status).toBe(409);
+    const res = await call('POST', `/members/${p.id}/activate`, a.token, { keys: [await keyFor(ky)] });
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(await listIds(p)).toEqual([ky.id]);
+    expect((await call('GET', `/cases/${kx.id}`, p.token)).status).toBe(403);
+    expect(await env.TIP_DB.prepare('SELECT 1 FROM tip_case_keys WHERE case_id = ? AND recipient_fingerprint = ?').bind(kx.id, p.kp.fingerprint).first()).toBeNull();
+  });
+
+  it('a member cannot block their own pending replacement key', async () => {
+    const [a, t] = [await member(), await member()];
+    const k = await makeCase([a, t]);
+    const kp = await generateKeyPair();
+    const newId = crypto.randomUUID();
+    const old = await env.TIP_DB.prepare('SELECT username FROM tip_members WHERE id = ?').bind(a.id).first<{ username: string }>();
+    await env.TIP_DB.prepare(`INSERT INTO tip_members (id, username, display_name, display_role, role, pub_key, fingerprint, status, replaces_member_id)
+      VALUES (?, ?, 'New key', 'ethics member', 'ethics', ?, ?, 'pending', ?)`).bind(newId, old!.username, kp.pub, kp.fingerprint, a.id).run();
+    expect((await call('POST', `/cases/${k.id}/block`, a.token, { memberId: newId })).status).toBe(403);
   });
 
   it('the second vote removes the blocked member\'s key for the case', async () => {
@@ -288,13 +312,10 @@ describe('blocks', () => {
     const kp = await generateKeyPair();
     const newId = crypto.randomUUID();
     const old = await env.TIP_DB.prepare('SELECT username FROM tip_members WHERE id = ?').bind(t.id).first<{ username: string }>();
-    await env.TIP_DB.batch([
-      env.TIP_DB.prepare(`INSERT INTO tip_members (id, username, display_name, display_role, role, pub_key, fingerprint, status, replaces_member_id)
-        VALUES (?, ?, 'New key', 'ethics member', 'ethics', ?, ?, 'pending', ?)`).bind(newId, old!.username, kp.pub, kp.fingerprint, t.id),
-      // A single earlier vote on the new row (the route no longer allows it; written directly).
-      env.TIP_DB.prepare('INSERT INTO tip_blocks (case_id, member_id, blocked_by_1, created_at) VALUES (?, ?, ?, ?)')
-        .bind(k.id, newId, c3.id, new Date().toISOString()),
-    ]);
+    await env.TIP_DB.prepare(`INSERT INTO tip_members (id, username, display_name, display_role, role, pub_key, fingerprint, status, replaces_member_id)
+      VALUES (?, ?, 'New key', 'ethics member', 'ethics', ?, ?, 'pending', ?)`).bind(newId, old!.username, kp.pub, kp.fingerprint, t.id).run();
+    // A single vote on the pending replacement, cast through the route.
+    expect(await (await call('POST', `/cases/${k.id}/block`, c3.token, { memberId: newId })).json()).toEqual({ effective: false });
     // Never a key for the case the new key ends blocked from.
     expect((await call('POST', `/members/${newId}/activate`, c3.token, { keys: [{ caseId: k.id, wrapped: await wrapContentKey(k.ck, k.id, kp) }] })).status).toBe(409);
     const res = await call('POST', `/members/${newId}/activate`, c3.token, { keys: [] });
@@ -389,6 +410,18 @@ describe('Audit Committee grants', () => {
 });
 
 describe('grants and blocks together', () => {
+  it('a grant to an Audit member blocked from the case is refused', async () => {
+    const [a, b, x] = [await member(), await member(), await member('audit')];
+    const k = await makeCase([a, b]);
+    await call('POST', `/cases/${k.id}/block`, a.token, { memberId: x.id });
+    await call('POST', `/cases/${k.id}/block`, b.token, { memberId: x.id });
+    const res = await call('POST', `/cases/${k.id}/grants`, a.token, { memberId: x.id, wrapped: await wrapContentKey(k.ck, k.id, x.kp) });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'target-blocked' });
+    expect(await env.TIP_DB.prepare('SELECT 1 FROM tip_grants').first()).toBeNull();
+    expect(await env.TIP_DB.prepare('SELECT 1 FROM tip_case_keys WHERE recipient_fingerprint = ?').bind(x.kp.fingerprint).first()).toBeNull();
+  });
+
   it('a granted Audit member who is also blocked is refused', async () => {
     const [a, b, x] = [await member(), await member(), await member('audit')];
     const k = await makeCase([a, b]);

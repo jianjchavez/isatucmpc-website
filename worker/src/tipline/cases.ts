@@ -177,10 +177,10 @@ export async function printCase(c: MC) {
   return c.json({ printToken, printedAt, memberName: c.var.member.displayName });
 }
 
-type Target = { id: string; role: 'ethics' | 'audit'; status: string; fingerprint: string | null };
+type Target = { id: string; username: string; role: 'ethics' | 'audit'; status: string; fingerprint: string | null };
 const getTarget = (c: MC, id: unknown) =>
   typeof id === 'string' && UUID.test(id)
-    ? c.env.TIP_DB!.prepare('SELECT id, role, status, fingerprint FROM tip_members WHERE id = ?').bind(id).first<Target>()
+    ? c.env.TIP_DB!.prepare('SELECT id, username, role, status, fingerprint FROM tip_members WHERE id = ?').bind(id).first<Target>()
     : Promise.resolve(null);
 
 function parseGrant(b: unknown): { memberId: string; wrapped: { fingerprint: string; ephPub: string; iv: string; ct: string } } | null {
@@ -205,6 +205,9 @@ export async function grantCase(c: MC) {
   const db = c.env.TIP_DB!;
   const live = await db.prepare('SELECT 1 FROM tip_grants WHERE case_id = ? AND member_id = ? AND revoked_at IS NULL').bind(id, target.id).first();
   if (live) return c.json({ error: 'already-granted' }, 409);
+  if (await db.prepare(`SELECT 1 FROM tip_cases c WHERE c.id = ?2 AND ${BLOCKED}`).bind(target.id, id).first()) {
+    return c.json({ error: 'target-blocked' }, 409);
+  }
   const now = new Date().toISOString();
   const w = body.wrapped;
   try {
@@ -241,7 +244,9 @@ export async function revokeGrant(c: MC) {
   return c.json({ ok: true });
 }
 
-/** POST /cases/:id/block (active Ethics, not the target): records the caller as the first or second blocker.
+/** POST /cases/:id/block (active Ethics, not the target or the target's own key under the same username):
+ *  records the caller as the first or second blocker. The target may be active or pending, so the committee can
+ *  pre-block a new key before activation (activation then gives it no content key for the case).
  *  The caller is an active Ethics member (route guard). A first vote whose caster is no longer an active Ethics
  *  member is replaced by the caller's vote instead of being completed, so both blockers were valid when cast. */
 export async function blockMember(c: MC) {
@@ -253,8 +258,12 @@ export async function blockMember(c: MC) {
   if (b.memberId === me) return c.json({ error: 'not-self' }, 403);
   const target = await getTarget(c, b.memberId);
   if (!target) return c.json({ error: 'not-found' }, 404);
-  if (target.status !== 'active') return c.json({ error: 'target-not-active' }, 409);
+  if (target.status === 'inactive') return c.json({ error: 'target-not-active' }, 409);
   const db = c.env.TIP_DB!;
+  // Same person, other key (re-enrolment): a self-vote that the vote re-attribution at activation would turn
+  // into blocker = target.
+  const self = await db.prepare('SELECT 1 FROM tip_members WHERE id = ? AND lower(username) = lower(?)').bind(me, target.username).first();
+  if (self) return c.json({ error: 'not-self' }, 403);
   const now = new Date().toISOString();
   // One transaction; the event is written only if the upsert changed a row (changes() of the previous statement).
   const [res] = await db.batch([
