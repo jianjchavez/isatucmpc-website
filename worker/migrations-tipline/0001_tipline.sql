@@ -32,17 +32,15 @@ CREATE TABLE tip_case_keys (
   PRIMARY KEY (case_id, recipient_fingerprint)
 );
 
+-- A row exists only when a reporter key exists (ruling: plan columns only, no salt/verifier).
 CREATE TABLE tip_reporter_keys (
   case_id TEXT PRIMARY KEY,
-  wrapped_priv BLOB,
-  salt BLOB,
-  verifier BLOB,
-  verifier_salt BLOB,
+  wrapped_priv BLOB NOT NULL,
+  wrap_salt BLOB NOT NULL,
+  auth_salt BLOB NOT NULL,
+  auth_hash BLOB NOT NULL,
   failed_attempts INTEGER NOT NULL DEFAULT 0,
-  locked_until TEXT,
-  auth_salt BLOB,
-  wrap_salt BLOB,
-  auth_hash BLOB
+  locked_until TEXT
 );
 
 CREATE TABLE tip_messages (

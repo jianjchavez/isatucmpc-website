@@ -21,10 +21,17 @@ describe('tipline schema', () => {
   it('has the columns the later tasks rely on', async () => {
     expect(await cols('tip_cases')).toEqual(expect.arrayContaining(['code', 'files_expected', 'report_ct', 'report_iv', 'disposed_at']));
     expect(await cols('tip_case_keys')).toEqual(['case_id', 'recipient_fingerprint', 'recipient_kind', 'wrapped_ck', 'eph_pub']);
-    expect(await cols('tip_reporter_keys')).toEqual(expect.arrayContaining(['auth_salt', 'wrap_salt', 'auth_hash', 'failed_attempts', 'locked_until']));
+    expect(await cols('tip_reporter_keys')).toEqual(['case_id', 'wrapped_priv', 'wrap_salt', 'auth_salt', 'auth_hash', 'failed_attempts', 'locked_until']);
     expect(await cols('tip_invites')).toEqual(['id', 'token_hash', 'role', 'display_role', 'activate_on_enroll', 'expires_at', 'used_at']);
     expect(await cols('tip_upload_tokens')).toEqual(['token_hash', 'case_id', 'message_id', 'slot', 'expires_at', 'used_at']);
     expect(await cols('tip_counters')).toEqual(['year', 'last_no']);
+  });
+
+  it('tip_reporter_keys requires the wrapped key, both salts and the auth hash', async () => {
+    const { results } = await db().prepare('PRAGMA table_info(tip_reporter_keys)').all<{ name: string; notnull: number }>();
+    const required = results.filter(r => r.notnull).map(r => r.name);
+    expect(required).toEqual(expect.arrayContaining(['wrapped_priv', 'wrap_salt', 'auth_salt', 'auth_hash']));
+    await expect(db().prepare("INSERT INTO tip_reporter_keys (case_id) VALUES ('c1')").run()).rejects.toThrow(/NOT NULL/);
   });
 
   it('UPDATE and DELETE on tip_events are rejected', async () => {
