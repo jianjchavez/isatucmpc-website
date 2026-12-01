@@ -196,6 +196,18 @@ describe('reporter follow-up', () => {
     expect(await unknown.json()).toEqual(await wrong.json());
   });
 
+  it('a fake-salt secret shorter than 32 characters answers 503 not-configured', async () => {
+    await makeCase();
+    for (const path of ['/follow-up/salts', '/follow-up']) {
+      const res = await worker.fetch(new Request(`${API}${path}`, {
+        method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' },
+        body: JSON.stringify(path === '/follow-up' ? { code: CODE, authToken: 'AAAA' } : { code: CODE }),
+      }), { ...bindings(), TIPLINE_FAKE_SALT_SECRET: 'x'.repeat(31) }, ctx);
+      expect(res.status, path).toBe(503);
+      expect(await res.json()).toEqual({ error: 'not-configured' });
+    }
+  });
+
   it('refuses malformed bodies and rate-limited callers', async () => {
     await makeCase();
     expect((await post('/follow-up/salts', { code: 'not-a-code' })).status).toBe(400);

@@ -5,6 +5,7 @@
 import type { Context } from 'hono';
 import type { TiplineEnv } from './env';
 import { alertNewReply } from './alerts';
+import { secretOk } from './auth';
 import { b64, inBackground, issueUploads, iv, MAX_FILES, MAX_REPORT_CT, SALT_BYTES, sha256Hex, shape } from './intake';
 
 type Env = TiplineEnv & { TIP_DB: D1Database };
@@ -59,7 +60,7 @@ const findCase = (e: Env, code: string) => e.TIP_DB.prepare(`SELECT k.case_id, c
  *  codes alike, with one atomic upsert each, so a lock reveals nothing. Returns the case or the error. */
 async function authenticate(c: C, body: Record<string, unknown>): Promise<CaseRow | Response> {
   const e = env(c);
-  if (!e.TIPLINE_FAKE_SALT_SECRET) return c.json({ error: 'not-configured' }, 503);
+  if (!secretOk(e.TIPLINE_FAKE_SALT_SECRET)) return c.json({ error: 'not-configured' }, 503);
   const key = await guardKey(e.TIPLINE_FAKE_SALT_SECRET, body.code as string);
   const row = await findCase(e, body.code as string);
   const hash = await sha256Hex(body.authToken as string);
@@ -92,7 +93,7 @@ export async function getSalts(c: C) {
   if (await limited(c)) return c.json({ error: 'rate-limited' }, 429);
   const body = await readJson(c);
   if (!shape(body, ['code']) || !code(body.code)) return c.json({ error: 'invalid-body' }, 400);
-  if (!e.TIPLINE_FAKE_SALT_SECRET) return c.json({ error: 'not-configured' }, 503);
+  if (!secretOk(e.TIPLINE_FAKE_SALT_SECRET)) return c.json({ error: 'not-configured' }, 503);
   const row = await findCase(e, body.code);
   if (row) return c.json({ authSalt: row.auth_salt, wrapSalt: row.wrap_salt });
   return c.json({

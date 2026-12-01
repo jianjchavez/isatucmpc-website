@@ -221,7 +221,7 @@ const areas = [
       $('tl-phrase').textContent = phrase;
       if (failed) {
         const w = $('tl-file-warning');
-        w.textContent = `${failed} of ${files.length} file(s) did not upload. Your report was received; you can add the files from the follow-up page.`;
+        w.textContent = `${failed} of ${files.length} file(s) did not upload. Your report was received; you can attach them to a reply on the follow-up page.`;
         w.classList.remove('hidden');
       }
       $('tl-save').addEventListener('click', () => downloadText(`tip-line-${out.code}.txt`, phraseFileText(out.code, phrase)));

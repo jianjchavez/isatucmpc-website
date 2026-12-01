@@ -62,14 +62,16 @@ export async function inBackground(c: { executionCtx: ExecutionContext }, work: 
 }
 
 /** Upload tokens for `count` slots, bound to the case and (for a reply) the message.
- *  A reply's tokens are written only if its message row exists, so a refused reply leaves none. */
-export async function issueUploads(db: D1Database, caseId: string, messageId: string | null, count: number, now: Date) {
+ *  A reply's tokens are written only if its message row exists, a new report's only if its case row (`code`) was
+ *  written, so a refused reply or report leaves none. */
+export async function issueUploads(db: D1Database, caseId: string, messageId: string | null, count: number, now: Date, code: string | null = null) {
   const expiresAt = new Date(now.getTime() + UPLOAD_TTL_MS).toISOString();
   const uploads = Array.from({ length: count }, (_, i) => ({ slot: i + 1, token: randomB64(32) }));
   const statements = await Promise.all(uploads.map(async u => db.prepare(
     `INSERT INTO tip_upload_tokens (token_hash, case_id, message_id, slot, expires_at)
-     SELECT ?, ?, ?, ?, ? WHERE ? IS NULL OR EXISTS (SELECT 1 FROM tip_messages WHERE id = ?)`,
-  ).bind(await sha256Hex(u.token), caseId, messageId, u.slot, expiresAt, messageId, messageId)));
+     SELECT ?, ?, ?, ?, ? WHERE (? IS NULL OR EXISTS (SELECT 1 FROM tip_messages WHERE id = ?))
+       AND (? IS NULL OR EXISTS (SELECT 1 FROM tip_cases WHERE id = ? AND code = ?))`,
+  ).bind(await sha256Hex(u.token), caseId, messageId, u.slot, expiresAt, messageId, messageId, code, caseId, code)));
   return { uploads, statements };
 }
 
@@ -166,35 +168,49 @@ export async function keysCoverRecipients(e: Env, body: SealedIn): Promise<boole
   return seen.size === expected.size;
 }
 
-/** Writes a validated, covered report in one batch: case row, wrapped keys, reporter key (if any), upload tokens.
- *  Returns null when the case id is taken. */
-export async function storeReport(e: Env, body: SealedIn, channel: string, loggedBy: string | null, extra: D1PreparedStatement[] = []) {
+/** SQL: the JSON array bound twice (?, ?) is exactly the set of active Ethics key fingerprints. */
+const SAME_RECIPIENTS = `NOT EXISTS (SELECT 1 FROM tip_members WHERE role = 'ethics' AND status = 'active'
+    AND fingerprint NOT IN (SELECT value FROM json_each(?)))
+  AND NOT EXISTS (SELECT 1 FROM json_each(?) j WHERE j.value NOT IN (
+    SELECT fingerprint FROM tip_members WHERE role = 'ethics' AND status = 'active' AND fingerprint IS NOT NULL))`;
+
+/** Writes a validated, covered report in one batch: case row, wrapped keys, reporter key (if any), upload tokens and,
+ *  for an offline entry (`loggedBy`), the `logged` event. Returns null when the case id is taken, 'stale' when the
+ *  active Ethics keys changed after keysCoverRecipients (re-checked inside the batch: the case row is written only if
+ *  the member keys are still exactly the active Ethics keys, and every other row only if the case row was written). */
+export async function storeReport(e: Env, body: SealedIn, channel: string, loggedBy: string | null) {
   if (await e.TIP_DB.prepare('SELECT 1 FROM tip_cases WHERE id = ?').bind(body.caseId).first()) return null;
+  const db = e.TIP_DB;
   const now = new Date();
   const receivedAt = now.toISOString();
-  const code = await nextCode(e.TIP_DB, now);
-  const { uploads, statements: tokenStatements } = await issueUploads(e.TIP_DB, body.caseId, null, body.filesExpected, now);
+  const code = await nextCode(db, now);
+  const { uploads, statements: tokenStatements } = await issueUploads(db, body.caseId, null, body.filesExpected, now, code);
   const r = body.reporterKey;
+  const memberFps = JSON.stringify(body.keys.filter(k => k.kind === 'member').map(k => k.fingerprint));
+  const written = 'EXISTS (SELECT 1 FROM tip_cases WHERE id = ? AND code = ?)';
   const statements = [
-    e.TIP_DB.prepare(`INSERT INTO tip_cases (id, code, received_at, channel, category, relationship, status, report_ct, report_iv, files_expected,
+    db.prepare(`INSERT INTO tip_cases (id, code, received_at, channel, category, relationship, status, report_ct, report_iv, files_expected,
         logged_by_member_id)
-      VALUES (?, ?, ?, ?, ?, ?, 'received', ?, ?, ?, ?)`)
-      .bind(body.caseId, code, receivedAt, channel, body.category, body.relationship, body.report.ct, body.report.iv, body.filesExpected, loggedBy),
-    ...body.keys.map(k => e.TIP_DB.prepare(
-      'INSERT INTO tip_case_keys (case_id, recipient_fingerprint, recipient_kind, wrapped_ck, eph_pub) VALUES (?, ?, ?, ?, ?)',
-    ).bind(body.caseId, k.fingerprint, k.kind, `${k.iv}.${k.ct}`, k.ephPub)),
-    ...(r ? [e.TIP_DB.prepare('INSERT INTO tip_reporter_keys (case_id, wrapped_priv, wrap_salt, auth_salt, auth_hash) VALUES (?, ?, ?, ?, ?)')
-      .bind(body.caseId, `${r.wrappedPriv.iv}.${r.wrappedPriv.ct}`, r.wrappedPriv.salt, r.authSalt, await sha256Hex(r.authToken))] : []),
+      SELECT ?, ?, ?, ?, ?, ?, 'received', ?, ?, ?, ? WHERE ${SAME_RECIPIENTS}`)
+      .bind(body.caseId, code, receivedAt, channel, body.category, body.relationship, body.report.ct, body.report.iv, body.filesExpected, loggedBy,
+        memberFps, memberFps),
+    ...body.keys.map(k => db.prepare(`INSERT INTO tip_case_keys (case_id, recipient_fingerprint, recipient_kind, wrapped_ck, eph_pub)
+      SELECT ?, ?, ?, ?, ? WHERE ${written}`).bind(body.caseId, k.fingerprint, k.kind, `${k.iv}.${k.ct}`, k.ephPub, body.caseId, code)),
+    ...(r ? [db.prepare(`INSERT INTO tip_reporter_keys (case_id, wrapped_priv, wrap_salt, auth_salt, auth_hash) SELECT ?, ?, ?, ?, ? WHERE ${written}`)
+      .bind(body.caseId, `${r.wrappedPriv.iv}.${r.wrappedPriv.ct}`, r.wrappedPriv.salt, r.authSalt, await sha256Hex(r.authToken), body.caseId, code)] : []),
     ...tokenStatements,
-    ...extra,
+    ...(loggedBy ? [db.prepare(`INSERT INTO tip_events (case_id, member_id, kind, at, detail) SELECT ?, ?, 'logged', ?, ? WHERE ${written}`)
+      .bind(body.caseId, loggedBy, receivedAt, channel, body.caseId, code)] : []),
   ];
+  let results: D1Result[];
   try {
-    await e.TIP_DB.batch(statements);
+    results = await db.batch(statements);
   } catch (err) {
     // Two posts racing with the same caseId: the loser hits the primary key.
     if (/UNIQUE constraint failed: tip_cases\.id\b/.test(String(err))) return null;
     throw err;
   }
+  if (!results[0].meta.changes) return 'stale' as const;
   return { code, receivedAt, uploads };
 }
 
@@ -215,6 +231,7 @@ export async function submitReport(c: C) {
   if (!covered) return c.json({ error: 'recipients-stale' }, 400);
   const stored = await storeReport(e, body, body.channel, null);
   if (!stored) return c.json({ error: 'case-exists' }, 409);
+  if (stored === 'stale') return c.json({ error: 'recipients-stale' }, 400);
   // Alerts never break intake: run after the response, failures swallowed.
   await inBackground(c, alertNewReport(e, stored.code, stored.receivedAt, body.channel));
   return c.json({ code: stored.code, caseId: body.caseId, uploads: stored.uploads }, 201);

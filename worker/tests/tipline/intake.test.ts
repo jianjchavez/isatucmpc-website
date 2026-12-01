@@ -360,6 +360,28 @@ describe('tipline public intake', () => {
     expect(await allRowsText()).not.toContain('203.0.113.9');
   });
 
+  it('I6: a key change between the recipients check and the batch → 400 recipients-stale, nothing stored', async () => {
+    const racing = (sql: string) => new Proxy(env.TIP_DB, {
+      get(t, p) {
+        if (p === 'batch') return async (stmts: D1PreparedStatement[]) => { await t.prepare(sql).run(); return t.batch(stmts); };
+        const v = Reflect.get(t, p);
+        return typeof v === 'function' ? v.bind(t) : v;
+      },
+    });
+    const count = async (table: string, caseId: string) =>
+      env.TIP_DB.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${table === 'tip_cases' ? 'id' : 'case_id'} = ?`).bind(caseId).first('n');
+    // A member activated after the check, and (second run) a member deactivated after the check.
+    for (const sql of ["UPDATE tip_members SET status = 'active' WHERE id = 'd'", "UPDATE tip_members SET status = 'inactive' WHERE id = 'b'"]) {
+      const { body } = await buildSubmission({ filesExpected: 1 });
+      overrides = { TIP_DB: racing(sql) };
+      const res = await postReport(body);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'recipients-stale' });
+      for (const t of ['tip_cases', 'tip_case_keys', 'tip_reporter_keys', 'tip_upload_tokens']) expect(await count(t, body.caseId), t).toBe(0);
+      overrides = {};
+    }
+  });
+
   describe('fix round 1', () => {
     /** A body stream with no Content-Length header, `size` bytes long. */
     let sent = 0;

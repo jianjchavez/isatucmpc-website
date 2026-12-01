@@ -151,9 +151,9 @@ export async function logOffline(c: MC) {
   if (covered === 'no-recipients') return c.json({ error: 'no-recipients' }, 503);
   if (!covered) return c.json({ error: 'recipients-stale' }, 400);
   // The `logged` event (detail = channel) is written in the same batch as the case.
-  const stored = await storeReport(e, body, body.channel, c.var.member.id,
-    [logEvent(e.TIP_DB, body.caseId, c.var.member.id, 'logged', body.channel, new Date().toISOString())]);
+  const stored = await storeReport(e, body, body.channel, c.var.member.id);
   if (!stored) return c.json({ error: 'case-exists' }, 409);
+  if (stored === 'stale') return c.json({ error: 'recipients-stale' }, 400);
   await inBackground(c, alertNewReport(e, stored.code, stored.receivedAt, body.channel));
   return c.json({ code: stored.code, caseId: body.caseId, uploads: stored.uploads }, 201);
 }

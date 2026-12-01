@@ -476,6 +476,29 @@ describe('grants and blocks together', () => {
     expect(await env.TIP_DB.prepare('SELECT 1 FROM tip_case_keys WHERE recipient_fingerprint = ?').bind(x.kp.fingerprint).first()).toBeNull();
   });
 
+  it('a block that takes effect between the check and the grant batch: no key row, no grant', async () => {
+    const [a, b, x] = [await member(), await member(), await member('audit')];
+    const k = await makeCase([a, b]);
+    db = new Proxy(env.TIP_DB, {
+      get(t, p) {
+        if (p === 'batch') {
+          return async (stmts: D1PreparedStatement[]) => {
+            await t.prepare('INSERT INTO tip_blocks (case_id, member_id, blocked_by_1, blocked_by_2, created_at) VALUES (?, ?, ?, ?, ?)')
+              .bind(k.id, x.id, a.id, b.id, new Date().toISOString()).run();
+            return t.batch(stmts);
+          };
+        }
+        const v = Reflect.get(t, p);
+        return typeof v === 'function' ? v.bind(t) : v;
+      },
+    });
+    const res = await call('POST', `/cases/${k.id}/grants`, a.token, { memberId: x.id, wrapped: await wrapContentKey(k.ck, k.id, x.kp) });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'target-blocked' });
+    expect(await env.TIP_DB.prepare('SELECT 1 FROM tip_grants').first()).toBeNull();
+    expect(await env.TIP_DB.prepare('SELECT 1 FROM tip_case_keys WHERE recipient_fingerprint = ?').bind(x.kp.fingerprint).first()).toBeNull();
+  });
+
   it('a granted Audit member who is also blocked is refused', async () => {
     const [a, b, x] = [await member(), await member(), await member('audit')];
     const k = await makeCase([a, b]);

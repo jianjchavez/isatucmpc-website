@@ -394,6 +394,14 @@ describe('disposal', () => {
     expect((await call('POST', `/cases/${k.id}/dispose`, a.token, {})).status).toBe(404);
   });
 
+  it('a reload right after a disposal request is an after-action open, not counted', async () => {
+    const a = await member();
+    const k = await makeCase([a], { status: 'closed', closed_at: ago(6 * 365) });
+    expect((await call('POST', `/cases/${k.id}/dispose`, a.token, {})).status).toBe(202);
+    expect((await call('GET', `/cases/${k.id}?purpose=after-action`, a.token)).status).toBe(200);
+    expect((await events(k.id, 'open')).map(e => e.detail)).toEqual(['after-action']);
+  });
+
   it('a request older than 7 days, or from a member who left, does not count', async () => {
     const [a, b] = [await member(), await member()];
     const k = await makeCase([a, b], { status: 'closed', closed_at: ago(6 * 365) });
@@ -582,6 +590,32 @@ describe('reminders', () => {
     emails.length = 0;
     await alertNewReply(cronEnv(), k.id, k.code);
     expect(emails.map(e => e.to[0]).sort()).toEqual(['a@example.com', 'b@example.com']);
+  });
+
+  it('one case failing in the cron does not stop the others (no console output)', async () => {
+    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map(m => vi.spyOn(console, m).mockImplementation(() => {}));
+    await member('ethics', 'a@example.com');
+    const [r1, r2] = [await makeCase([], { received_at: ago(5) }), await makeCase([], { received_at: ago(5) })];
+    const [d1, d2] = [await makeCase([], { disposed_at: ago(1) }), await makeCase([], { disposed_at: ago(1) })];
+    const badIds: string[] = [r1.id, d1.id];
+    const failing = new Proxy(env.TIP_DB, {
+      get(t, p) {
+        if (p === 'prepare') {
+          return (sql: string) => {
+            const stmt = t.prepare(sql);
+            if (!/'reminder'|SELECT r2_key FROM tip_files/.test(sql)) return stmt;
+            return { bind: (...args: unknown[]) => (badIds.includes(args[0] as string) ? { run: async () => { throw new Error('d1 down'); }, all: async () => { throw new Error('d1 down'); } } : stmt.bind(...args)) };
+          };
+        }
+        const v = Reflect.get(t, p);
+        return typeof v === 'function' ? v.bind(t) : v;
+      },
+    });
+    await expect(tiplineCron({ ...cronEnv(), TIP_DB: failing }, new Date())).resolves.toBeUndefined();
+    expect((await reminders()).map(r => r.case_id).filter(id => id === r1.id || id === r2.id)).toEqual([r2.id]);
+    expect(await count('tip_files', d2.id)).toBe(0);
+    expect(await count('tip_files', d1.id)).toBe(1);
+    for (const s of spies) expect(s).not.toHaveBeenCalled();
   });
 
   it('cron prunes idle unlocked follow-up guards only', async () => {

@@ -8,7 +8,7 @@ import { b64, iv, sha256Hex, shape } from './intake';
 
 const DAY = 86_400_000;
 const MANILA = 8 * 3600_000;
-const AFTER_ACTION_KINDS = ['status', 'acknowledge', 'message', 'note', 'step_aside', 'block', 'grant', 'revoke', 'print'];
+const AFTER_ACTION_KINDS = ['status', 'acknowledge', 'message', 'note', 'step_aside', 'block', 'grant', 'revoke', 'print', 'dispose_request'];
 const AFTER_ACTION_MS = 60_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -240,18 +240,24 @@ export async function grantCase(c: MC) {
   }
   const now = new Date().toISOString();
   const w = body.wrapped;
+  let inserted: D1Result;
   try {
-    // One transaction: the key row's primary key refuses a racing second grant.
-    await db.batch([
-      db.prepare(`INSERT INTO tip_case_keys (case_id, recipient_fingerprint, recipient_kind, wrapped_ck, eph_pub) VALUES (?, ?, 'member', ?, ?)`)
-        .bind(id, w.fingerprint, `${w.iv}.${w.ct}`, w.ephPub),
-      db.prepare('INSERT INTO tip_grants (case_id, member_id, granted_by, granted_at) VALUES (?, ?, ?, ?)').bind(id, target.id, c.var.member.id, now),
-      logEvent(db, id, c.var.member.id, 'grant', target.id, now),
+    // One transaction: the key row's primary key refuses a racing second grant, and the key row is written only if the
+    // target is still not blocked (a block that became effective after the check above). Grant and event follow it.
+    const keyed = "EXISTS (SELECT 1 FROM tip_case_keys WHERE case_id = ? AND recipient_fingerprint = ? AND recipient_kind = 'member')";
+    [inserted] = await db.batch([
+      db.prepare(`INSERT INTO tip_case_keys (case_id, recipient_fingerprint, recipient_kind, wrapped_ck, eph_pub)
+        SELECT ?, ?, 'member', ?, ? WHERE NOT ${blockedSql('?', '?')}`).bind(id, w.fingerprint, `${w.iv}.${w.ct}`, w.ephPub, id, target.id),
+      db.prepare(`INSERT INTO tip_grants (case_id, member_id, granted_by, granted_at) SELECT ?, ?, ?, ? WHERE ${keyed}`)
+        .bind(id, target.id, c.var.member.id, now, id, w.fingerprint),
+      db.prepare(`INSERT INTO tip_events (case_id, member_id, kind, at, detail) SELECT ?, ?, 'grant', ?, ? WHERE ${keyed}`)
+        .bind(id, c.var.member.id, now, target.id, id, w.fingerprint),
     ]);
   } catch (err) {
     if (/UNIQUE constraint failed/.test(String(err))) return c.json({ error: 'already-granted' }, 409);
     throw err;
   }
+  if (!inserted.meta.changes) return c.json({ error: 'target-blocked' }, 409);
   return c.json({ ok: true });
 }
 

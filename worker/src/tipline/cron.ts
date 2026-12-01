@@ -30,12 +30,17 @@ export async function tiplineCron(env: CronEnv, now: Date): Promise<void> {
   const { results } = await db.prepare(`SELECT id, code, received_at, acknowledged_at, assessed_at, opened_investigation_at,
       reported_to_board_at, feedback_at FROM tip_cases WHERE closed_at IS NULL AND disposed_at IS NULL AND status <> 'closed'`).all<Row>();
   for (const r of results) {
-    for (const which of dueReminders(r, now)) {
-      // The event is the "sent once" marker; a failed send is not retried.
-      const res = await db.prepare(`INSERT INTO tip_events (case_id, member_id, kind, at, detail)
-        SELECT ?, NULL, 'reminder', ?, ? WHERE NOT EXISTS (SELECT 1 FROM tip_events WHERE case_id = ? AND kind = 'reminder' AND detail = ?)`)
-        .bind(r.id, at, which, r.id, which).run();
-      if (res.meta.changes) await alertReminder(env, r.id, r.code, which);
+    // One case failing never stops the others; nothing is logged.
+    try {
+      for (const which of dueReminders(r, now)) {
+        // The event is the "sent once" marker; a failed send is not retried.
+        const res = await db.prepare(`INSERT INTO tip_events (case_id, member_id, kind, at, detail)
+          SELECT ?, NULL, 'reminder', ?, ? WHERE NOT EXISTS (SELECT 1 FROM tip_events WHERE case_id = ? AND kind = 'reminder' AND detail = ?)`)
+          .bind(r.id, at, which, r.id, which).run();
+        if (res.meta.changes) await alertReminder(env, r.id, r.code, which);
+      }
+    } catch {
+      // Next run tries again.
     }
   }
   // Guards with no lock in force and no attempt in the last 24 hours carry no information worth keeping.
@@ -49,5 +54,11 @@ export async function tiplineCron(env: CronEnv, now: Date): Promise<void> {
 export async function sweepDisposedFiles(env: CronEnv): Promise<void> {
   const { results } = await env.TIP_DB.prepare(`SELECT DISTINCT f.case_id FROM tip_files f JOIN tip_cases c ON c.id = f.case_id
     WHERE c.disposed_at IS NOT NULL`).all<{ case_id: string }>();
-  for (const r of results) await removeCaseFiles(env.TIP_DB, env.TIP_FILES, r.case_id);
+  for (const r of results) {
+    try {
+      await removeCaseFiles(env.TIP_DB, env.TIP_FILES, r.case_id);
+    } catch {
+      // Left for the next run; nothing is logged.
+    }
+  }
 }

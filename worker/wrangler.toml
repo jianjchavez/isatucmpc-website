@@ -73,4 +73,6 @@ namespace_id = "1004"
 simple = { limit = 30, period = 60 }
 
 [triggers]
-crons = ["0 18 * * *", "0 0 * * *"] # 02:00 Asia/Manila retention; 08:00 Asia/Manila tip line reminders (no-op while off)
+# 02:00 Asia/Manila: retention. 08:00 Asia/Manila: tip line daily job (deadline reminders, the disposal sweep of R2
+# objects left by a failed disposal step, pruning of idle follow-up guards); a no-op while the tip line is off.
+crons = ["0 18 * * *", "0 0 * * *"]
