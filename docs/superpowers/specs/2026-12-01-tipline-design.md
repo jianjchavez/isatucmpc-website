@@ -154,7 +154,7 @@ Cases closed more than `TIPLINE_RETENTION_YEARS` (default 5) years ago (policy S
 `TIPLINE_ENABLED = "off"`, `TIPLINE_RETENTION_YEARS = "5"` (vars); `TIPLINE_RECIPIENT_ALERT_TO` (Board Chair's address, secret); new D1 and R2 bindings; Turnstile reuses `TURNSTILE_SECRET`; vault public key in vars `TIPLINE_VAULT_PUB`.
 
 ## 11. Testing
-- Worker (vitest, existing setup): every route behind the switch; `open`/`file_open`/`print` events written before content is returned; blocked member gets 403; events table rejects UPDATE/DELETE; no tipline handler logs bodies (test with a spy on `console`); Turnstile failure rejects; phrase lockout after 10 failures for 1 hour.
+- Worker (vitest, existing setup): every route behind the switch; `open`/`file_open`/`print` events written before content is returned; blocked member gets 403; events table rejects UPDATE/DELETE; no tipline handler logs bodies (test with a spy on `console`); Turnstile failure rejects; follow-up sign-in and reply refuse a missing or invalid Turnstile token with no DB effect; no per-code lockout (50 wrong attempts, then the correct token succeeds).
 - Crypto (vitest in Node WebCrypto): seal → unwrap round trip for member, vault and reporter keys; re-seal on activation; wrong passphrase fails; tampered ciphertext fails (GCM tag).
 - Browser: submit on a phone-size viewport; EXIF removed from a geotagged JPEG; follow-up round trip; member enrollment + activation; print watermark present; CSP has no third-party analytics on `/ethics-tipline/` and `/ethics/`.
 - Fixture only: no real reports, no real names in tests or seeds.
