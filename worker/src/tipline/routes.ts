@@ -7,6 +7,8 @@ import { getSalts, getThread, postReply } from './followup';
 import { requireActive, requireActiveEthics, requireMember, type MemberApp } from './auth';
 import { activate, createInvite, deactivate, enroll, listMembers, login } from './members';
 import { blockMember, getCase, getFile, grantCase, listCases, printCase, revokeGrant } from './cases';
+import { acknowledge, dispose, logOffline, postMessage, postNote, setStatus, stepAside } from './actions';
+import { getStats } from './stats';
 
 export const tipline = new Hono<MemberApp>();
 
@@ -70,6 +72,19 @@ tipline.post('/cases/:id/print', capBody(4 * 1024), printCase);
 tipline.post('/cases/:id/grants', capBody(4 * 1024), requireActiveEthics, grantCase);
 tipline.delete('/cases/:id/grants/:memberId', requireActiveEthics, revokeGrant);
 tipline.post('/cases/:id/block', capBody(4 * 1024), requireActiveEthics, blockMember);
+
+// Case actions (spec 4.3, 8.5; Task 7). Audit members with a grant may add notes and record their own step-aside;
+// every other action is Ethics only. /cases/offline is a static path, matched before /cases/:id routes.
+tipline.post('/cases/offline', capBody(MAX_BODY_BYTES), requireActiveEthics, logOffline);
+tipline.post('/cases/:id/status', capBody(4 * 1024), requireActiveEthics, setStatus);
+tipline.post('/cases/:id/acknowledge', capBody(MAX_BODY_BYTES), requireActiveEthics, acknowledge);
+tipline.post('/cases/:id/messages', capBody(MAX_BODY_BYTES), requireActiveEthics, postMessage);
+tipline.post('/cases/:id/notes', capBody(MAX_BODY_BYTES), postNote);
+tipline.post('/cases/:id/step-aside', capBody(64 * 1024), stepAside);
+tipline.post('/cases/:id/dispose', capBody(4 * 1024), requireActiveEthics, dispose);
+
+// Figures (spec 4.3.7): counts only; any active member.
+tipline.get('/stats', requireMember, requireActive, getStats);
 
 // Never fall back to Hono's default handler, which logs the error.
 tipline.onError((_err, c) => c.json({ error: 'server-error' }, 500));

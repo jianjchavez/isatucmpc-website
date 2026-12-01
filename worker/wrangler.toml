@@ -73,4 +73,4 @@ namespace_id = "1004"
 simple = { limit = 30, period = 60 }
 
 [triggers]
-crons = ["0 18 * * *"] # 02:00 Asia/Manila
+crons = ["0 18 * * *", "0 0 * * *"] # 02:00 Asia/Manila retention; 08:00 Asia/Manila tip line reminders (no-op while off)

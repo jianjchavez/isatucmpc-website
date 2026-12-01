@@ -68,17 +68,18 @@ async function authenticate(c: C, body: Record<string, unknown>): Promise<CaseRo
   // A guard that is locked (lock not yet expired) is never touched.
   const unlocked = 'WHERE locked_until IS NULL OR locked_until <= ?';
   if (row && sameHex(hash, row.auth_hash)) {
-    const ok = await e.TIP_DB.prepare(`INSERT INTO tip_followup_guards (key_hash, failed_attempts, locked_until) VALUES (?, 0, NULL)
-      ON CONFLICT (key_hash) DO UPDATE SET failed_attempts = 0, locked_until = NULL ${unlocked} RETURNING key_hash`)
-      .bind(key, nowIso).first();
+    const ok = await e.TIP_DB.prepare(`INSERT INTO tip_followup_guards (key_hash, failed_attempts, locked_until, updated_at) VALUES (?, 0, NULL, ?)
+      ON CONFLICT (key_hash) DO UPDATE SET failed_attempts = 0, locked_until = NULL, updated_at = excluded.updated_at ${unlocked} RETURNING key_hash`)
+      .bind(key, nowIso, nowIso).first();
     return ok ? row : c.json({ error: 'locked' }, 423);
   }
   // An expired lock starts the count over.
   const next = 'CASE WHEN locked_until IS NULL THEN failed_attempts + 1 ELSE 1 END';
-  const failed = await e.TIP_DB.prepare(`INSERT INTO tip_followup_guards (key_hash, failed_attempts, locked_until) VALUES (?, 1, NULL)
-    ON CONFLICT (key_hash) DO UPDATE SET failed_attempts = ${next}, locked_until = CASE WHEN ${next} >= ? THEN ? ELSE NULL END
+  const failed = await e.TIP_DB.prepare(`INSERT INTO tip_followup_guards (key_hash, failed_attempts, locked_until, updated_at) VALUES (?, 1, NULL, ?)
+    ON CONFLICT (key_hash) DO UPDATE SET failed_attempts = ${next}, locked_until = CASE WHEN ${next} >= ? THEN ? ELSE NULL END,
+      updated_at = excluded.updated_at
     ${unlocked} RETURNING locked_until`)
-    .bind(key, MAX_FAILURES, new Date(now.getTime() + LOCK_MS).toISOString(), nowIso).first<{ locked_until: string | null }>();
+    .bind(key, nowIso, MAX_FAILURES, new Date(now.getTime() + LOCK_MS).toISOString(), nowIso).first<{ locked_until: string | null }>();
   if (!failed || failed.locked_until) return c.json({ error: 'locked' }, 423);
   return c.json({ error: 'unauthorized' }, 401);
 }

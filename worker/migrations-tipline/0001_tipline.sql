@@ -46,7 +46,8 @@ CREATE TABLE tip_reporter_keys (
 CREATE TABLE tip_followup_guards (
   key_hash TEXT PRIMARY KEY,
   failed_attempts INTEGER NOT NULL DEFAULT 0,
-  locked_until TEXT
+  locked_until TEXT,
+  updated_at TEXT                            -- last attempt; the daily cron prunes idle unlocked rows after 24 h
 );
 
 CREATE TABLE tip_messages (

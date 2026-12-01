@@ -10,7 +10,7 @@ import { CATEGORY_SLUGS, RELATIONSHIP_SLUGS } from './lists';
 import { nextCode } from './codes';
 import { alertNewReport } from './alerts';
 
-type Env = TiplineEnv & { TIP_DB: D1Database; TIP_FILES: R2Bucket };
+export type Env = TiplineEnv & { TIP_DB: D1Database; TIP_FILES: R2Bucket };
 type C = Context<{ Bindings: TiplineEnv }>;
 
 export const VAULT_ROLE = 'Vault (sealed envelope)';
@@ -107,49 +107,92 @@ export async function getRecipients(c: C) {
 }
 
 type WrappedIn = { fingerprint: string; ephPub: string; iv: string; ct: string; kind: 'member' | 'vault' | 'reporter' };
-type ReportIn = {
-  turnstile: string; caseId: string; category: string; relationship: string; channel: 'online';
-  report: { iv: string; ct: string }; keys: WrappedIn[];
-  reporterKey: { pub: string; wrappedPriv: { salt: string; iv: string; ct: string }; authSalt: string; authToken: string };
-  filesExpected: number;
+export type ReporterKeyIn = { pub: string; wrappedPriv: { salt: string; iv: string; ct: string }; authSalt: string; authToken: string };
+/** Sealed report fields shared by online intake and offline entry (Task 7). */
+export type SealedIn = {
+  caseId: string; category: string; relationship: string; report: { iv: string; ct: string }; keys: WrappedIn[]; filesExpected: number;
+  reporterKey?: ReporterKeyIn;
 };
+type ReportIn = SealedIn & { turnstile: string; channel: 'online'; reporterKey: ReporterKeyIn };
+
+/** Validates the sealed fields of `b` (its key set is checked by the caller). */
+export function sealedFields(b: Record<string, unknown>): boolean {
+  if (typeof b.caseId !== 'string' || !UUID.test(b.caseId)) return false;
+  if (typeof b.category !== 'string' || !CATEGORY_SLUGS.includes(b.category)) return false;
+  if (typeof b.relationship !== 'string' || !RELATIONSHIP_SLUGS.includes(b.relationship)) return false;
+  if (!shape(b.report, ['iv', 'ct']) || !iv(b.report.iv) || !b64(b.report.ct, MAX_REPORT_CT)) return false;
+  if (!Array.isArray(b.keys) || b.keys.length === 0 || b.keys.length > 50) return false;
+  for (const k of b.keys) {
+    if (!shape(k, ['fingerprint', 'ephPub', 'iv', 'ct', 'kind'])) return false;
+    if (typeof k.fingerprint !== 'string' || !/^[0-9A-F]{4}( [0-9A-F]{4}){3}$/.test(k.fingerprint)) return false;
+    if (!b64(k.ephPub, 128) || !iv(k.iv) || !b64(k.ct, 128) || !['member', 'vault', 'reporter'].includes(k.kind as string)) return false;
+  }
+  if (!Number.isInteger(b.filesExpected) || (b.filesExpected as number) < 0 || (b.filesExpected as number) > MAX_FILES) return false;
+  return true;
+}
+
+export function reporterKeyOk(r: unknown): r is ReporterKeyIn {
+  if (!shape(r, ['pub', 'wrappedPriv', 'authSalt', 'authToken']) || !b64(r.pub, 128) || !salt(r.authSalt) || !b64(r.authToken, 128)) return false;
+  return shape(r.wrappedPriv, ['salt', 'iv', 'ct']) && salt(r.wrappedPriv.salt) && iv(r.wrappedPriv.iv) && b64(r.wrappedPriv.ct, 512);
+}
 
 function parseReport(b: unknown): ReportIn | null {
   if (!shape(b, ['turnstile', 'caseId', 'category', 'relationship', 'channel', 'report', 'keys', 'reporterKey', 'filesExpected'])) return null;
   if (typeof b.turnstile !== 'string' || b.turnstile.length > 2048) return null;
-  if (typeof b.caseId !== 'string' || !UUID.test(b.caseId)) return null;
-  if (typeof b.category !== 'string' || !CATEGORY_SLUGS.includes(b.category)) return null;
-  if (typeof b.relationship !== 'string' || !RELATIONSHIP_SLUGS.includes(b.relationship)) return null;
   if (b.channel !== 'online') return null;
-  if (!shape(b.report, ['iv', 'ct']) || !iv(b.report.iv) || !b64(b.report.ct, MAX_REPORT_CT)) return null;
-  if (!Array.isArray(b.keys) || b.keys.length === 0 || b.keys.length > 50) return null;
-  for (const k of b.keys) {
-    if (!shape(k, ['fingerprint', 'ephPub', 'iv', 'ct', 'kind'])) return null;
-    if (typeof k.fingerprint !== 'string' || !/^[0-9A-F]{4}( [0-9A-F]{4}){3}$/.test(k.fingerprint)) return null;
-    if (!b64(k.ephPub, 128) || !iv(k.iv) || !b64(k.ct, 128) || !['member', 'vault', 'reporter'].includes(k.kind as string)) return null;
-  }
-  const r = b.reporterKey;
-  if (!shape(r, ['pub', 'wrappedPriv', 'authSalt', 'authToken']) || !b64(r.pub, 128) || !salt(r.authSalt) || !b64(r.authToken, 128)) return null;
-  if (!shape(r.wrappedPriv, ['salt', 'iv', 'ct']) || !salt(r.wrappedPriv.salt) || !iv(r.wrappedPriv.iv) || !b64(r.wrappedPriv.ct, 512)) return null;
-  if (!Number.isInteger(b.filesExpected) || (b.filesExpected as number) < 0 || (b.filesExpected as number) > MAX_FILES) return null;
+  if (!sealedFields(b) || !reporterKeyOk(b.reporterKey)) return null;
   return b as unknown as ReportIn;
 }
 
-/** keys must name exactly: every active Ethics key, the vault key and the reporter key, each with its kind. */
-async function keysCoverRecipients(e: Env, body: ReportIn): Promise<boolean | null> {
+/** keys must name exactly: every active Ethics key, the vault key and (when given) the reporter key, each with its kind.
+ *  null = the tip line is not configured. */
+export async function keysCoverRecipients(e: Env, body: SealedIn): Promise<boolean | null> {
   const list = await currentRecipients(e);
   if (!list) return null;
-  if (!(await validKey(body.reporterKey.pub))) return false;
   const expected = new Map<string, string>(list.map(r => [r.fingerprint, r.kind]));
-  const reporterFp = await fingerprintOf(body.reporterKey.pub);
-  if (expected.has(reporterFp)) return false;
-  expected.set(reporterFp, 'reporter');
+  if (body.reporterKey) {
+    if (!(await validKey(body.reporterKey.pub))) return false;
+    const reporterFp = await fingerprintOf(body.reporterKey.pub);
+    if (expected.has(reporterFp)) return false;
+    expected.set(reporterFp, 'reporter');
+  }
   const seen = new Set<string>();
   for (const k of body.keys) {
     if (seen.has(k.fingerprint) || expected.get(k.fingerprint) !== k.kind) return false;
     seen.add(k.fingerprint);
   }
   return seen.size === expected.size;
+}
+
+/** Writes a validated, covered report in one batch: case row, wrapped keys, reporter key (if any), upload tokens.
+ *  Returns null when the case id is taken. */
+export async function storeReport(e: Env, body: SealedIn, channel: string, loggedBy: string | null) {
+  if (await e.TIP_DB.prepare('SELECT 1 FROM tip_cases WHERE id = ?').bind(body.caseId).first()) return null;
+  const now = new Date();
+  const receivedAt = now.toISOString();
+  const code = await nextCode(e.TIP_DB, now);
+  const { uploads, statements: tokenStatements } = await issueUploads(e.TIP_DB, body.caseId, null, body.filesExpected, now);
+  const r = body.reporterKey;
+  const statements = [
+    e.TIP_DB.prepare(`INSERT INTO tip_cases (id, code, received_at, channel, category, relationship, status, report_ct, report_iv, files_expected,
+        logged_by_member_id)
+      VALUES (?, ?, ?, ?, ?, ?, 'received', ?, ?, ?, ?)`)
+      .bind(body.caseId, code, receivedAt, channel, body.category, body.relationship, body.report.ct, body.report.iv, body.filesExpected, loggedBy),
+    ...body.keys.map(k => e.TIP_DB.prepare(
+      'INSERT INTO tip_case_keys (case_id, recipient_fingerprint, recipient_kind, wrapped_ck, eph_pub) VALUES (?, ?, ?, ?, ?)',
+    ).bind(body.caseId, k.fingerprint, k.kind, `${k.iv}.${k.ct}`, k.ephPub)),
+    ...(r ? [e.TIP_DB.prepare('INSERT INTO tip_reporter_keys (case_id, wrapped_priv, wrap_salt, auth_salt, auth_hash) VALUES (?, ?, ?, ?, ?)')
+      .bind(body.caseId, `${r.wrappedPriv.iv}.${r.wrappedPriv.ct}`, r.wrappedPriv.salt, r.authSalt, await sha256Hex(r.authToken))] : []),
+    ...tokenStatements,
+  ];
+  try {
+    await e.TIP_DB.batch(statements);
+  } catch (err) {
+    // Two posts racing with the same caseId: the loser hits the primary key.
+    if (/UNIQUE constraint failed: tip_cases\.id\b/.test(String(err))) return null;
+    throw err;
+  }
+  return { code, receivedAt, uploads };
 }
 
 export async function submitReport(c: C) {
@@ -166,34 +209,11 @@ export async function submitReport(c: C) {
   const covered = await keysCoverRecipients(e, body);
   if (covered === null) return c.json({ error: 'not-configured' }, 503);
   if (!covered) return c.json({ error: 'recipients-stale' }, 400);
-  if (await e.TIP_DB.prepare('SELECT 1 FROM tip_cases WHERE id = ?').bind(body.caseId).first()) return c.json({ error: 'case-exists' }, 409);
-
-  const now = new Date();
-  const receivedAt = now.toISOString();
-  const code = await nextCode(e.TIP_DB, now);
-  const { uploads, statements: tokenStatements } = await issueUploads(e.TIP_DB, body.caseId, null, body.filesExpected, now);
-  const r = body.reporterKey;
-  const statements = [
-    e.TIP_DB.prepare(`INSERT INTO tip_cases (id, code, received_at, channel, category, relationship, status, report_ct, report_iv, files_expected)
-      VALUES (?, ?, ?, ?, ?, ?, 'received', ?, ?, ?)`)
-      .bind(body.caseId, code, receivedAt, body.channel, body.category, body.relationship, body.report.ct, body.report.iv, body.filesExpected),
-    ...body.keys.map(k => e.TIP_DB.prepare(
-      'INSERT INTO tip_case_keys (case_id, recipient_fingerprint, recipient_kind, wrapped_ck, eph_pub) VALUES (?, ?, ?, ?, ?)',
-    ).bind(body.caseId, k.fingerprint, k.kind, `${k.iv}.${k.ct}`, k.ephPub)),
-    e.TIP_DB.prepare('INSERT INTO tip_reporter_keys (case_id, wrapped_priv, wrap_salt, auth_salt, auth_hash) VALUES (?, ?, ?, ?, ?)')
-      .bind(body.caseId, `${r.wrappedPriv.iv}.${r.wrappedPriv.ct}`, r.wrappedPriv.salt, r.authSalt, await sha256Hex(r.authToken)),
-    ...tokenStatements,
-  ];
-  try {
-    await e.TIP_DB.batch(statements);
-  } catch (err) {
-    // Two posts racing with the same caseId: the loser hits the primary key.
-    if (/UNIQUE constraint failed: tip_cases\.id\b/.test(String(err))) return c.json({ error: 'case-exists' }, 409);
-    throw err;
-  }
+  const stored = await storeReport(e, body, body.channel, null);
+  if (!stored) return c.json({ error: 'case-exists' }, 409);
   // Alerts never break intake: run after the response, failures swallowed.
-  await inBackground(c, alertNewReport(e, code, receivedAt, body.channel));
-  return c.json({ code, caseId: body.caseId, uploads }, 201);
+  await inBackground(c, alertNewReport(e, stored.code, stored.receivedAt, body.channel));
+  return c.json({ code: stored.code, caseId: body.caseId, uploads: stored.uploads }, 201);
 }
 
 // 10 MB per report and per reply (message_id NULL = the original report); 50 MB per case in all.

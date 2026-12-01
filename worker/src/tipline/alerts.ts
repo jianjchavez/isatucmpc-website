@@ -47,3 +47,29 @@ export async function alertKeyChange(
     from: FROM, to: [addr], subject: `Ethics tip line key ${change}`, html: `<p>${escapeHtml(text)}</p>`,
   })));
 }
+
+/** To a reporter who gave an address (spec 9): no content and no reference code. The address is used once and never stored. */
+export async function alertReporter(env: { RESEND_API_KEY: string; SITE_URL: string }, to: string): Promise<void> {
+  const link = `${env.SITE_URL.replace(/\/+$/, '')}/ethics-tipline/follow-up/`;
+  await resend(env, {
+    from: FROM, to: [to], subject: 'There is an update on your report',
+    html: `<p>There is an update on your report. Use your code and phrase at <a href="${escapeHtml(link)}">${escapeHtml(link)}</a>.</p>`,
+  });
+}
+
+export type Reminder = 'ack' | 'assess' | 'investigate' | 'feedback';
+const DEADLINE: Record<Reminder, string> = {
+  ack: 'the 7-day acknowledgment deadline',
+  assess: 'the 14-day assessment deadline',
+  investigate: 'the 60-day investigation deadline',
+  feedback: 'the 3-month feedback deadline',
+};
+
+/** Deadline reminder to active Ethics members: the code and which deadline, nothing else. */
+export async function alertReminder(env: { TIP_DB: D1Database; RESEND_API_KEY: string }, code: string, which: Reminder): Promise<void> {
+  const results = await alertAddresses(env.TIP_DB);
+  const text = `Reminder: ${code} is approaching ${DEADLINE[which]}. Open the Ethics viewer.`;
+  await Promise.all(results.map(r => resend(env, {
+    from: FROM, to: [r.alert_email], subject: `Deadline reminder for ${code}`, html: `<p>${escapeHtml(text)}</p>`,
+  })));
+}

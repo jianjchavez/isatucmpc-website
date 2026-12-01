@@ -11,6 +11,8 @@ import { purgeExpiredPayloads } from './membership/retention';
 import { verifyTurnstile } from './turnstile';
 import { pmes } from './pmes/routes';
 import { tipline } from './tipline/routes';
+import { tiplineOn, type TiplineEnv } from './tipline/env';
+import { tiplineCron } from './tipline/cron';
 
 export type Env = {
   SITE_ORIGIN: string;
@@ -171,7 +173,21 @@ app.route('/api/pmes', pmes);
 app.route('/api/mf', pullRoutes);
 app.route('/api/tipline', tipline);
 
+/** 08:00 Asia/Manila: tip line deadline reminders. No-op while the tip line is off or unbound. */
+export const TIPLINE_CRON = '0 0 * * *';
+
 async function scheduled(controller: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
+  if (controller.cron === TIPLINE_CRON) {
+    const tip = env as TiplineEnv;
+    if (!tiplineOn(tip)) return;
+    try {
+      await tiplineCron(tip, new Date(controller.scheduledTime));
+    } catch {
+      // Same rule as retention: never propagate bound data from D1 errors.
+      throw new Error('tipline-cron-failed');
+    }
+    return;
+  }
   try {
     // Retention continues while pulls are disabled; turning off access must not retain PII.
     await purgeExpiredPayloads(env.PMES_DB, new Date(controller.scheduledTime).toISOString());

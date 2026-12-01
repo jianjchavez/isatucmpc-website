@@ -17,8 +17,8 @@ export type FlagRow = {
 };
 
 /** Calendar days (Asia/Manila) from `iso` to `now`. */
-const manilaDay = (ms: number) => Math.floor((ms + MANILA) / DAY);
-const daysSince = (iso: string, now: Date) => manilaDay(now.getTime()) - manilaDay(Date.parse(iso));
+export const manilaDay = (ms: number) => Math.floor((ms + MANILA) / DAY);
+export const daysSince = (iso: string, now: Date) => manilaDay(now.getTime()) - manilaDay(Date.parse(iso));
 
 /** Manila day number of the anniversary `years` after `iso`'s Manila date; Feb 29 falls back to Feb 28. */
 function anniversaryDay(iso: string, years: number): number {
@@ -44,7 +44,7 @@ export function flags(r: FlagRow, now: Date, retentionYears = 5): Flag[] {
   return out;
 }
 
-const retention = (c: MC) => {
+export const retention = (c: { env: { TIPLINE_RETENTION_YEARS?: string } }) => {
   const n = Number.parseInt(c.env.TIPLINE_RETENTION_YEARS ?? '', 10);
   return Number.isFinite(n) && n > 0 ? n : 5;
 };
@@ -61,19 +61,19 @@ const GRANTED = 'EXISTS (SELECT 1 FROM tip_grants g WHERE g.case_id = c.id AND g
 /** Cases this member may see; binds ?1 = member id. */
 const visible = (c: MC) => `c.disposed_at IS NULL AND NOT ${BLOCKED}${c.var.member.role === 'audit' ? ` AND ${GRANTED}` : ''}`;
 
-const logEvent = (db: D1Database, caseId: string | null, memberId: string, kind: EventKind, detail: string | null, at: string) =>
+export const logEvent = (db: D1Database, caseId: string | null, memberId: string, kind: EventKind, detail: string | null, at: string) =>
   db.prepare('INSERT INTO tip_events (case_id, member_id, kind, at, detail) VALUES (?, ?, ?, ?, ?)').bind(caseId, memberId, kind, at, detail);
 
 const randomB64 = (n: number) =>
   btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(n)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const split = (s: string) => { const [i, ct] = s.split('.'); return { iv: i, ct }; };
 
-async function readJson(c: MC): Promise<unknown> {
+export async function readJson(c: MC): Promise<unknown> {
   try { return await c.req.json(); } catch { return null; }
 }
 
 /** The case id if this member may access it, else the refusal: 404 unknown or disposed, 403 blocked or not granted. */
-async function access(c: MC): Promise<string | Response> {
+export async function access(c: MC): Promise<string | Response> {
   const id = c.req.param('id') ?? '';
   const db = c.env.TIP_DB!;
   if (!UUID.test(id) || !(await db.prepare('SELECT 1 FROM tip_cases WHERE id = ? AND disposed_at IS NULL').bind(id).first())) {
