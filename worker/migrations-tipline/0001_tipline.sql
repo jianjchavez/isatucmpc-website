@@ -83,6 +83,7 @@ CREATE TABLE tip_members (
   username TEXT NOT NULL,
   display_name TEXT NOT NULL,                -- printed on watermarks
   display_role TEXT NOT NULL,                -- copied from the invite
+  alert_email TEXT,                          -- personal address for no-content alerts; never logged
   role TEXT NOT NULL CHECK (role IN ('ethics', 'audit')),
   password_hash BLOB,
   password_salt BLOB,

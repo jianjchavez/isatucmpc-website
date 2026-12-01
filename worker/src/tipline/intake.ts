@@ -1,0 +1,200 @@
+// Public intake (spec 4.1, 7): recipients list, sealed report submission, encrypted file uploads.
+// The server only ever receives ciphertext; binary values are stored as the base64url text
+// the browser sent. Wrapped values with an IV are stored as `<iv>.<ct>`.
+// Never log a body, a header or the client address in this file.
+import type { Context } from 'hono';
+import { verifyTurnstile } from '../turnstile';
+import type { TiplineEnv } from './env';
+import { CATEGORY_SLUGS, RELATIONSHIP_SLUGS } from './lists';
+import { nextCode } from './codes';
+import { alertNewReport } from './alerts';
+
+type Env = TiplineEnv & { TIP_DB: D1Database; TIP_FILES: R2Bucket };
+type C = Context<{ Bindings: TiplineEnv }>;
+
+export const VAULT_ROLE = 'Vault (sealed envelope)';
+const MAX_FILES = 5;
+const MAX_FILES_BYTES = 10 * 1024 * 1024;
+const MAX_REPORT_CT = Math.ceil((256 * 1024 * 4) / 3); // 256 KB of ciphertext as base64url
+const MAX_BODY_BYTES = 512 * 1024;
+const UPLOAD_TTL_MS = 30 * 60_000;
+const IV_LEN = 16; // 12 bytes as base64url
+const B64 = /^[A-Za-z0-9_-]+$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+const env = (c: C) => c.env as Env;
+const b64 = (v: unknown, max = 1024): v is string => typeof v === 'string' && v.length > 0 && v.length <= max && B64.test(v);
+const iv = (v: unknown): v is string => b64(v) && v.length === IV_LEN;
+/** A plain object with exactly these keys: unknown fields are refused, so nothing extra is ever stored. */
+const shape = (o: unknown, keys: string[]): o is Record<string, unknown> =>
+  !!o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length === keys.length && keys.every(k => Object.hasOwn(o, k));
+
+function fromB64(s: string): Uint8Array<ArrayBuffer> {
+  const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(bin, ch => ch.charCodeAt(0));
+}
+const hex = (buf: ArrayBuffer) => Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, '0')).join('');
+export const sha256Hex = async (s: string) => hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
+const randomB64 = (n: number) =>
+  btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(n)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+/** Same fingerprint as src/lib/tipline-crypto.ts: first 8 bytes of SHA-256(raw key), 4 groups of 4 hex. */
+async function fingerprintOf(pub: string): Promise<string> {
+  return hex(await crypto.subtle.digest('SHA-256', fromB64(pub))).slice(0, 16).toUpperCase().match(/.{4}/g)!.join(' ');
+}
+
+async function limited(c: C): Promise<boolean> {
+  const ip = c.req.header('cf-connecting-ip') ?? 'unknown';
+  return !(await env(c).PUBLIC_RL.limit({ key: `tip:${ip}` })).success;
+}
+
+async function currentRecipients(e: Env) {
+  if (!e.TIPLINE_VAULT_PUB) return null;
+  const { results } = await e.TIP_DB.prepare(
+    "SELECT fingerprint, pub_key, display_role FROM tip_members WHERE role = 'ethics' AND status = 'active' AND fingerprint IS NOT NULL ORDER BY fingerprint",
+  ).all<{ fingerprint: string; pub_key: string; display_role: string }>();
+  return [
+    ...results.map(r => ({ fingerprint: r.fingerprint, pub: r.pub_key, role: r.display_role, kind: 'member' as const })),
+    { fingerprint: await fingerprintOf(e.TIPLINE_VAULT_PUB), pub: e.TIPLINE_VAULT_PUB, role: VAULT_ROLE, kind: 'vault' as const },
+  ];
+}
+
+export async function getRecipients(c: C) {
+  const list = await currentRecipients(env(c));
+  if (!list) return c.json({ error: 'not-configured' }, 503);
+  return c.json({ recipients: list.map(({ fingerprint, pub, role }) => ({ fingerprint, pub, role })) });
+}
+
+type WrappedIn = { fingerprint: string; ephPub: string; iv: string; ct: string; kind: 'member' | 'vault' | 'reporter' };
+type ReportIn = {
+  turnstile: string; caseId: string; category: string; relationship: string; channel: 'online';
+  report: { iv: string; ct: string }; keys: WrappedIn[];
+  reporterKey: { pub: string; wrappedPriv: { salt: string; iv: string; ct: string }; authSalt: string; authToken: string };
+  filesExpected: number;
+};
+
+function parseReport(b: unknown): ReportIn | null {
+  if (!shape(b, ['turnstile', 'caseId', 'category', 'relationship', 'channel', 'report', 'keys', 'reporterKey', 'filesExpected'])) return null;
+  if (typeof b.turnstile !== 'string' || b.turnstile.length > 2048) return null;
+  if (typeof b.caseId !== 'string' || !UUID.test(b.caseId)) return null;
+  if (typeof b.category !== 'string' || !CATEGORY_SLUGS.includes(b.category)) return null;
+  if (typeof b.relationship !== 'string' || !RELATIONSHIP_SLUGS.includes(b.relationship)) return null;
+  if (b.channel !== 'online') return null;
+  if (!shape(b.report, ['iv', 'ct']) || !iv(b.report.iv) || !b64(b.report.ct, MAX_REPORT_CT)) return null;
+  if (!Array.isArray(b.keys) || b.keys.length === 0 || b.keys.length > 50) return null;
+  for (const k of b.keys) {
+    if (!shape(k, ['fingerprint', 'ephPub', 'iv', 'ct', 'kind'])) return null;
+    if (typeof k.fingerprint !== 'string' || !/^[0-9A-F]{4}( [0-9A-F]{4}){3}$/.test(k.fingerprint)) return null;
+    if (!b64(k.ephPub, 128) || !iv(k.iv) || !b64(k.ct, 128) || !['member', 'vault', 'reporter'].includes(k.kind as string)) return null;
+  }
+  const r = b.reporterKey;
+  if (!shape(r, ['pub', 'wrappedPriv', 'authSalt', 'authToken']) || !b64(r.pub, 128) || !b64(r.authSalt, 64) || !b64(r.authToken, 128)) return null;
+  if (!shape(r.wrappedPriv, ['salt', 'iv', 'ct']) || !b64(r.wrappedPriv.salt, 64) || !iv(r.wrappedPriv.iv) || !b64(r.wrappedPriv.ct, 512)) return null;
+  if (!Number.isInteger(b.filesExpected) || (b.filesExpected as number) < 0 || (b.filesExpected as number) > MAX_FILES) return null;
+  return b as unknown as ReportIn;
+}
+
+/** keys must name exactly: every active Ethics key, the vault key and the reporter key, each with its kind. */
+async function keysCoverRecipients(e: Env, body: ReportIn): Promise<boolean | null> {
+  const list = await currentRecipients(e);
+  if (!list) return null;
+  try {
+    await crypto.subtle.importKey('raw', fromB64(body.reporterKey.pub), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  } catch {
+    return false;
+  }
+  const expected = new Map<string, string>(list.map(r => [r.fingerprint, r.kind]));
+  const reporterFp = await fingerprintOf(body.reporterKey.pub);
+  if (expected.has(reporterFp)) return false;
+  expected.set(reporterFp, 'reporter');
+  const seen = new Set<string>();
+  for (const k of body.keys) {
+    if (seen.has(k.fingerprint) || expected.get(k.fingerprint) !== k.kind) return false;
+    seen.add(k.fingerprint);
+  }
+  return seen.size === expected.size;
+}
+
+export async function submitReport(c: C) {
+  const e = env(c);
+  if (await limited(c)) return c.json({ error: 'rate-limited' }, 429);
+  if (Number(c.req.header('content-length') ?? 0) > MAX_BODY_BYTES) return c.json({ error: 'too-large' }, 413);
+  const raw = await c.req.text();
+  if (raw.length > MAX_BODY_BYTES) return c.json({ error: 'too-large' }, 413);
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return c.json({ error: 'invalid-body' }, 400); }
+  const body = parseReport(parsed);
+  if (!body) return c.json({ error: 'invalid-body' }, 400);
+  // Turnstile without remoteip (spec 7).
+  if (!body.turnstile || !(await verifyTurnstile(e.TURNSTILE_SECRET, body.turnstile))) return c.json({ error: 'turnstile-failed' }, 400);
+  const covered = await keysCoverRecipients(e, body);
+  if (covered === null) return c.json({ error: 'not-configured' }, 503);
+  if (!covered) return c.json({ error: 'recipients-stale' }, 400);
+  if (await e.TIP_DB.prepare('SELECT 1 FROM tip_cases WHERE id = ?').bind(body.caseId).first()) return c.json({ error: 'case-exists' }, 409);
+
+  const now = new Date();
+  const receivedAt = now.toISOString();
+  const code = await nextCode(e.TIP_DB, now);
+  const expiresAt = new Date(now.getTime() + UPLOAD_TTL_MS).toISOString();
+  const uploads = Array.from({ length: body.filesExpected }, (_, i) => ({ slot: i + 1, token: randomB64(32) }));
+  const r = body.reporterKey;
+  await e.TIP_DB.batch([
+    e.TIP_DB.prepare(`INSERT INTO tip_cases (id, code, received_at, channel, category, relationship, status, report_ct, report_iv, files_expected)
+      VALUES (?, ?, ?, ?, ?, ?, 'received', ?, ?, ?)`)
+      .bind(body.caseId, code, receivedAt, body.channel, body.category, body.relationship, body.report.ct, body.report.iv, body.filesExpected),
+    ...body.keys.map(k => e.TIP_DB.prepare(
+      'INSERT INTO tip_case_keys (case_id, recipient_fingerprint, recipient_kind, wrapped_ck, eph_pub) VALUES (?, ?, ?, ?, ?)',
+    ).bind(body.caseId, k.fingerprint, k.kind, `${k.iv}.${k.ct}`, k.ephPub)),
+    e.TIP_DB.prepare('INSERT INTO tip_reporter_keys (case_id, wrapped_priv, wrap_salt, auth_salt, auth_hash) VALUES (?, ?, ?, ?, ?)')
+      .bind(body.caseId, `${r.wrappedPriv.iv}.${r.wrappedPriv.ct}`, r.wrappedPriv.salt, r.authSalt, await sha256Hex(r.authToken)),
+    ...(await Promise.all(uploads.map(async u => e.TIP_DB.prepare(
+      'INSERT INTO tip_upload_tokens (token_hash, case_id, message_id, slot, expires_at) VALUES (?, ?, NULL, ?, ?)',
+    ).bind(await sha256Hex(u.token), body.caseId, u.slot, expiresAt)))),
+  ]);
+  await alertNewReport(e, code, receivedAt, body.channel);
+  return c.json({ code, caseId: body.caseId, uploads }, 201);
+}
+
+const filesTotal = (e: Env, caseId: string) =>
+  e.TIP_DB.prepare('SELECT COALESCE(SUM(size), 0) AS total FROM tip_files WHERE case_id = ? AND message_id IS NULL')
+    .bind(caseId).first<{ total: number }>().then(r => r!.total);
+
+export async function uploadFile(c: C) {
+  const e = env(c);
+  if (await limited(c)) return c.json({ error: 'rate-limited' }, 429);
+  const caseId = c.req.param('caseId') ?? '';
+  const slot = Number(c.req.param('slot'));
+  const token = c.req.header('x-upload-token');
+  const fileIv = c.req.header('x-iv');
+  if (!b64(token, 64) || !iv(fileIv) || !Number.isInteger(slot)) return c.json({ error: 'invalid-body' }, 400);
+  if (Number(c.req.header('content-length') ?? 0) > MAX_FILES_BYTES) return c.json({ error: 'too-large' }, 413);
+
+  const tokenHash = await sha256Hex(token);
+  const now = new Date().toISOString();
+  const valid = await e.TIP_DB.prepare(`SELECT 1 FROM tip_upload_tokens WHERE token_hash = ? AND case_id = ? AND slot = ?
+    AND message_id IS NULL AND used_at IS NULL AND expires_at > ?`).bind(tokenHash, caseId, slot, now).first();
+  if (!valid) return c.json({ error: 'upload-token-invalid' }, 403);
+
+  const bytes = new Uint8Array(await c.req.arrayBuffer());
+  if (bytes.length === 0) return c.json({ error: 'invalid-body' }, 400);
+  if (bytes.length > MAX_FILES_BYTES || (await filesTotal(e, caseId)) + bytes.length > MAX_FILES_BYTES) {
+    return c.json({ error: 'too-large' }, 413);
+  }
+  const claimed = await e.TIP_DB.prepare('UPDATE tip_upload_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ? RETURNING slot')
+    .bind(now, tokenHash, now).first();
+  if (!claimed) return c.json({ error: 'upload-token-invalid' }, 403);
+
+  // Random object key: never the case code or id.
+  const r2Key = randomB64(24);
+  await e.TIP_FILES.put(r2Key, bytes);
+  // The size cap is re-checked inside the insert so parallel uploads cannot pass it together.
+  const inserted = await e.TIP_DB.prepare(`INSERT INTO tip_files (id, case_id, message_id, r2_key, size, iv, created_at)
+    SELECT ?, ?, NULL, ?, ?, ?, ?
+    WHERE (SELECT COALESCE(SUM(size), 0) FROM tip_files WHERE case_id = ? AND message_id IS NULL) + ? <= ?`)
+    .bind(crypto.randomUUID(), caseId, r2Key, bytes.length, fileIv, now, caseId, bytes.length, MAX_FILES_BYTES).run();
+  if (!inserted.meta.changes) {
+    await e.TIP_FILES.delete(r2Key);
+    return c.json({ error: 'too-large' }, 413);
+  }
+  return c.json({ ok: true });
+}

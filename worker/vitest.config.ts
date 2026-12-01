@@ -25,5 +25,7 @@ export default defineConfig({
       };
     }),
   ],
+  // Tip line tests import the site's sealing library (src/lib/tipline-crypto.ts), which uses the site's `~` alias.
+  resolve: { alias: { '~': path.join(__dirname, '../src') } },
   test: { setupFiles: ['./tests/setup.ts'] },
 });

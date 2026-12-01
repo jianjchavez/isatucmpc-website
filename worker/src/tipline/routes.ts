@@ -2,6 +2,7 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { tiplineOn, type TiplineEnv } from './env';
+import { getRecipients, submitReport, uploadFile } from './intake';
 
 export const tipline = new Hono<{ Bindings: TiplineEnv }>();
 
@@ -33,3 +34,8 @@ tipline.use('*', async (c, next) => {
 
 // Liveness probe for the gate; reveals nothing beyond "the tip line is on".
 tipline.get('/_ping', c => c.json({ ok: true }));
+
+// Public intake (spec 4.1): ciphertext only.
+tipline.get('/recipients', getRecipients);
+tipline.post('/reports', submitReport);
+tipline.put('/reports/:caseId/files/:slot', uploadFile);
