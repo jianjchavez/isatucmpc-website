@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:test';
 import worker from '../../src/index';
+import { MAX_REPORT_CT } from '../../src/tipline/intake';
 import {
   __setIterationsForTest, generateKeyPair, newContentKey, newPhrase, open as openSealed, phraseAuthToken, protectWithPhrase, seal,
   unprotectWithPhrase, unwrapContentKey, wrapContentKey,
@@ -11,7 +12,7 @@ const API = 'https://forms.isatucmpc.coop/api/tipline';
 const RESEND = 'https://api.resend.com/emails';
 const MARKER = 'PLAINTEXT-MARKER-91c2 the reply about the canteen';
 const CODE = 'WB-2026-007';
-const TABLES = ['tip_cases', 'tip_case_keys', 'tip_reporter_keys', 'tip_messages', 'tip_files', 'tip_upload_tokens', 'tip_members']; // tip_events is append-only
+const TABLES = ['tip_cases', 'tip_case_keys', 'tip_reporter_keys', 'tip_messages', 'tip_files', 'tip_upload_tokens', 'tip_members', 'tip_followup_guards']; // tip_events is append-only
 
 const b64 = (u: Uint8Array) => btoa(String.fromCharCode(...u)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const enc = (s: string) => new TextEncoder().encode(s);
@@ -43,7 +44,7 @@ const post = (path: string, body: unknown) =>
   }), bindings(), ctx);
 
 /** A case as intake leaves it: CK wrapped to the reporter key, reporter key protected by the phrase. */
-async function makeCase() {
+async function makeCase(code = CODE) {
   const caseId = crypto.randomUUID();
   const ck = await newContentKey();
   const reporter = await generateKeyPair();
@@ -55,7 +56,7 @@ async function makeCase() {
     b => b.toString(16).padStart(2, '0')).join('');
   await env.TIP_DB.batch([
     env.TIP_DB.prepare(`INSERT INTO tip_cases (id, code, received_at, channel, category, relationship, status, acknowledged_at, report_ct, report_iv)
-      VALUES (?, ?, '2026-11-29T01:00:00.000Z', 'online', 'fraud-theft', 'member', 'acknowledged', '2026-11-30T01:00:00.000Z', 'x', 'y')`).bind(caseId, CODE),
+      VALUES (?, ?, '2026-11-29T01:00:00.000Z', 'online', 'fraud-theft', 'member', 'acknowledged', '2026-11-30T01:00:00.000Z', 'x', 'y')`).bind(caseId, code),
     env.TIP_DB.prepare(`INSERT INTO tip_case_keys (case_id, recipient_fingerprint, recipient_kind, wrapped_ck, eph_pub) VALUES (?, ?, 'reporter', ?, ?)`)
       .bind(caseId, wrapped.fingerprint, `${wrapped.iv}.${wrapped.ct}`, wrapped.ephPub),
     env.TIP_DB.prepare('INSERT INTO tip_reporter_keys (case_id, wrapped_priv, wrap_salt, auth_salt, auth_hash) VALUES (?, ?, ?, ?, ?)')
@@ -63,7 +64,7 @@ async function makeCase() {
   ]);
   const msg = await seal(ck, enc('The committee received your report.'));
   await env.TIP_DB.prepare(`INSERT INTO tip_messages (id, case_id, author, member_id, created_at, body_ct, iv)
-    VALUES ('m1', ?, 'member', 'a', '2026-11-30T02:00:00.000Z', ?, ?)`).bind(caseId, msg.ct, msg.iv).run();
+    VALUES (?, ?, 'member', 'a', '2026-11-30T02:00:00.000Z', ?, ?)`).bind(crypto.randomUUID(), caseId, msg.ct, msg.iv).run();
   return { caseId, ck, phrase };
 }
 
@@ -73,6 +74,15 @@ async function tokenFor(code: string, phrase: string) {
   const salts = await res.json<{ authSalt: string; wrapSalt: string }>();
   return { salts, authToken: await phraseAuthToken(phrase, salts.authSalt) };
 }
+
+const guard = () => env.TIP_DB.prepare('SELECT failed_attempts, locked_until FROM tip_followup_guards').first();
+const wrongToken = () => b64(crypto.getRandomValues(new Uint8Array(32)));
+const putFile = (caseId: string, slot: number, token: string, bytes: Uint8Array<ArrayBuffer>) =>
+  worker.fetch(new Request(`${API}/reports/${caseId}/files/${slot}`, {
+    method: 'PUT',
+    headers: { origin: ORIGIN, 'x-upload-token': token, 'x-iv': 'AAAAAAAAAAAAAAAA', 'content-type': 'application/octet-stream' },
+    body: bytes,
+  }), bindings(), ctx);
 
 const addMember = (id: string, status: string, email: string | null) =>
   env.TIP_DB.prepare(`INSERT INTO tip_members (id, username, display_name, display_role, alert_email, role, status)
@@ -98,7 +108,8 @@ beforeEach(async () => {
   await addMember('d', 'inactive', 'former@example.com');
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await flush(); // no alert from one test may land in the next
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -129,8 +140,7 @@ describe('reporter follow-up', () => {
     const res = await post('/follow-up', { code: CODE, authToken: b64(crypto.getRandomValues(new Uint8Array(32))) });
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({ error: 'unauthorized' });
-    const row = await env.TIP_DB.prepare('SELECT failed_attempts, locked_until FROM tip_reporter_keys').first();
-    expect(row).toEqual({ failed_attempts: 1, locked_until: null });
+    expect(await guard()).toEqual({ failed_attempts: 1, locked_until: null });
   });
 
   it('success resets the failure count', async () => {
@@ -138,7 +148,7 @@ describe('reporter follow-up', () => {
     await post('/follow-up', { code: CODE, authToken: 'wrong-token' });
     const { authToken } = await tokenFor(CODE, phrase);
     expect((await post('/follow-up', { code: CODE, authToken })).status).toBe(200);
-    expect(await env.TIP_DB.prepare('SELECT failed_attempts FROM tip_reporter_keys').first('failed_attempts')).toBe(0);
+    expect(await guard()).toEqual({ failed_attempts: 0, locked_until: null });
   });
 
   it('10 failures lock for one hour, then unlock', async () => {
@@ -151,7 +161,7 @@ describe('reporter follow-up', () => {
     const tenth = await post('/follow-up', { code: CODE, authToken: 'wrong10' });
     expect(tenth.status).toBe(423);
     expect(await tenth.json()).toEqual({ error: 'locked' });
-    expect(await env.TIP_DB.prepare('SELECT locked_until FROM tip_reporter_keys').first('locked_until'))
+    expect(await env.TIP_DB.prepare('SELECT locked_until FROM tip_followup_guards').first('locked_until'))
       .toBe(new Date(start.getTime() + 3600_000).toISOString());
     // Locked even with the right token, and replies are refused too.
     vi.setSystemTime(new Date(start.getTime() + 59 * 60_000));
@@ -160,8 +170,7 @@ describe('reporter follow-up', () => {
     // After the hour the right token works and the count starts over.
     vi.setSystemTime(new Date(start.getTime() + 61 * 60_000));
     expect((await post('/follow-up', { code: CODE, authToken })).status).toBe(200);
-    expect(await env.TIP_DB.prepare('SELECT failed_attempts, locked_until FROM tip_reporter_keys').first())
-      .toEqual({ failed_attempts: 0, locked_until: null });
+    expect(await guard()).toEqual({ failed_attempts: 0, locked_until: null });
     // A fresh failure after an expired lock counts from one, not eleven.
     expect((await post('/follow-up', { code: CODE, authToken: 'wrong' })).status).toBe(401);
   });
@@ -222,12 +231,7 @@ describe('reporter follow-up', () => {
     expect(JSON.stringify(emails)).not.toContain('canteen');
 
     // Upload tokens attach files to the reply, not the original report.
-    const bytes = crypto.getRandomValues(new Uint8Array(1000));
-    const put = await worker.fetch(new Request(`${API}/reports/${caseId}/files/1`, {
-      method: 'PUT',
-      headers: { origin: ORIGIN, 'x-upload-token': uploads[0].token, 'x-iv': 'AAAAAAAAAAAAAAAA', 'content-type': 'application/octet-stream' },
-      body: bytes,
-    }), bindings(), ctx);
+    const put = await putFile(caseId, 1, uploads[0].token, crypto.getRandomValues(new Uint8Array(1000)));
     expect(put.status).toBe(200);
     expect(await env.TIP_DB.prepare('SELECT message_id FROM tip_files').first('message_id')).toBe(messageId);
   });
@@ -238,5 +242,90 @@ describe('reporter follow-up', () => {
     expect(res.status).toBe(401);
     expect(await env.TIP_DB.prepare("SELECT COUNT(*) AS n FROM tip_messages WHERE author = 'reporter'").first('n')).toBe(0);
     expect(emails).toHaveLength(0);
+  });
+
+  it('unknown code locks after 10 failures exactly like a known one', async () => {
+    for (let i = 1; i <= 9; i++) expect((await post('/follow-up', { code: 'WB-2026-900', authToken: wrongToken() })).status).toBe(401);
+    const tenth = await post('/follow-up', { code: 'WB-2026-900', authToken: wrongToken() });
+    expect(tenth.status).toBe(423);
+    expect(await tenth.json()).toEqual({ error: 'locked' });
+    expect((await post('/follow-up', { code: 'WB-2026-900', authToken: wrongToken() })).status).toBe(423);
+    expect(await guard()).toMatchObject({ failed_attempts: 10 });
+  });
+
+  it('20 parallel wrong guesses: 9 x 401 then 423s, lock set at 10', async () => {
+    const { phrase } = await makeCase();
+    const statuses = await Promise.all(Array.from({ length: 20 }, async () => (await post('/follow-up', { code: CODE, authToken: wrongToken() })).status));
+    expect(statuses.filter(s => s === 401)).toHaveLength(9);
+    expect(statuses.filter(s => s === 423)).toHaveLength(11);
+    const g = await guard();
+    expect(g!.failed_attempts).toBe(10);
+    expect(g!.locked_until).not.toBeNull();
+    const { authToken } = await tokenFor(CODE, phrase);
+    expect((await post('/follow-up', { code: CODE, authToken })).status).toBe(423);
+  });
+
+  it("case A's code with case B's valid token is 401", async () => {
+    await makeCase('WB-2026-007');
+    const b = await makeCase('WB-2026-008');
+    const { authToken } = await tokenFor('WB-2026-008', b.phrase);
+    expect((await post('/follow-up', { code: 'WB-2026-007', authToken })).status).toBe(401);
+    expect((await post('/follow-up', { code: 'WB-2026-008', authToken })).status).toBe(200);
+  });
+
+  it('a reply near the report size cap is accepted', async () => {
+    const { phrase } = await makeCase();
+    const { authToken } = await tokenFor(CODE, phrase);
+    const res = await post('/follow-up/messages', { code: CODE, authToken, body: { iv: 'AAAAAAAAAAAAAAAA', ct: 'A'.repeat(MAX_REPORT_CT) }, filesExpected: 0 });
+    expect(res.status).toBe(201);
+  });
+
+  it('caps reporter replies at 30 per case', async () => {
+    const { caseId, phrase } = await makeCase();
+    await env.TIP_DB.batch(Array.from({ length: 30 }, () => env.TIP_DB.prepare(`INSERT INTO tip_messages (id, case_id, author, member_id, created_at, body_ct, iv)
+      VALUES (?, ?, 'reporter', NULL, '2026-11-30T03:00:00.000Z', 'ct', 'iv')`).bind(crypto.randomUUID(), caseId)));
+    const { authToken } = await tokenFor(CODE, phrase);
+    const res = await post('/follow-up/messages', { code: CODE, authToken, body: { iv: 'AAAAAAAAAAAAAAAA', ct: 'abc' }, filesExpected: 2 });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'reply-limit' });
+    await flush();
+    expect(await env.TIP_DB.prepare("SELECT COUNT(*) AS n FROM tip_messages WHERE author = 'reporter'").first('n')).toBe(30);
+    expect(await env.TIP_DB.prepare('SELECT COUNT(*) AS n FROM tip_upload_tokens').first('n')).toBe(0);
+    expect(await env.TIP_DB.prepare('SELECT COUNT(*) AS n FROM tip_events WHERE case_id = ?').bind(caseId).first('n')).toBe(0);
+    expect(emails).toHaveLength(0);
+  });
+
+  it('caps file bytes per case at 50 MB across the report and all replies', async () => {
+    const { caseId, phrase } = await makeCase();
+    const MB = 1024 * 1024;
+    // Earlier replies already hold 50 MB minus 500 bytes.
+    await env.TIP_DB.batch(Array.from({ length: 5 }, (_, i) => env.TIP_DB.prepare(`INSERT INTO tip_files (id, case_id, message_id, r2_key, size, iv, created_at)
+      VALUES (?, ?, ?, ?, ?, 'iv', '2026-11-30T03:00:00.000Z')`).bind(crypto.randomUUID(), caseId, `old-${i}`, `k-${i}`, i === 0 ? 10 * MB - 500 : 10 * MB)));
+    const { authToken } = await tokenFor(CODE, phrase);
+    const { uploads } = await (await post('/follow-up/messages', { code: CODE, authToken, body: { iv: 'AAAAAAAAAAAAAAAA', ct: 'abc' }, filesExpected: 2 }))
+      .json<{ uploads: { slot: number; token: string }[] }>();
+    const full = await putFile(caseId, 1, uploads[0].token, crypto.getRandomValues(new Uint8Array(1000)));
+    expect(full.status).toBe(413);
+    expect(await full.json()).toEqual({ error: 'case-storage-full' });
+    expect((await putFile(caseId, 2, uploads[1].token, crypto.getRandomValues(new Uint8Array(400)))).status).toBe(200);
+  });
+
+  it('upload route refuses a disposed case even with a live token', async () => {
+    const { caseId, phrase } = await makeCase();
+    const { authToken } = await tokenFor(CODE, phrase);
+    const { uploads } = await (await post('/follow-up/messages', { code: CODE, authToken, body: { iv: 'AAAAAAAAAAAAAAAA', ct: 'abc' }, filesExpected: 1 }))
+      .json<{ uploads: { slot: number; token: string }[] }>();
+    await env.TIP_DB.prepare("UPDATE tip_cases SET disposed_at = '2026-12-01T00:00:00.000Z' WHERE id = ?").bind(caseId).run();
+    expect((await putFile(caseId, 1, uploads[0].token, crypto.getRandomValues(new Uint8Array(100)))).status).toBe(403);
+    expect(await env.TIP_DB.prepare('SELECT COUNT(*) AS n FROM tip_files').first('n')).toBe(0);
+  });
+
+  it("a reply upload token cannot be used on another case", async () => {
+    const a = await makeCase('WB-2026-007');
+    const b = await makeCase('WB-2026-008');
+    const { authToken } = await tokenFor('WB-2026-007', a.phrase);
+    const { uploads } = await (await post('/follow-up/messages', { code: 'WB-2026-007', authToken, body: { iv: 'AAAAAAAAAAAAAAAA', ct: 'abc' }, filesExpected: 1 }))
+      .json<{ uploads: { slot: number; token: string }[] }>();
+    expect((await putFile(b.caseId, 1, uploads[0].token, crypto.getRandomValues(new Uint8Array(100)))).status).toBe(403);
   });
 });

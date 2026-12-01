@@ -13,7 +13,7 @@ const cols = async (table: string) =>
 describe('tipline schema', () => {
   it('creates every tipline table', async () => {
     expect(await tables()).toEqual([
-      'tip_blocks', 'tip_case_keys', 'tip_cases', 'tip_counters', 'tip_events', 'tip_files', 'tip_grants',
+      'tip_blocks', 'tip_case_keys', 'tip_cases', 'tip_counters', 'tip_events', 'tip_files', 'tip_followup_guards', 'tip_grants',
       'tip_invites', 'tip_members', 'tip_messages', 'tip_notes', 'tip_reporter_keys', 'tip_step_asides', 'tip_upload_tokens',
     ]);
   });
@@ -21,7 +21,8 @@ describe('tipline schema', () => {
   it('has the columns the later tasks rely on', async () => {
     expect(await cols('tip_cases')).toEqual(expect.arrayContaining(['code', 'files_expected', 'report_ct', 'report_iv', 'disposed_at']));
     expect(await cols('tip_case_keys')).toEqual(['case_id', 'recipient_fingerprint', 'recipient_kind', 'wrapped_ck', 'eph_pub']);
-    expect(await cols('tip_reporter_keys')).toEqual(['case_id', 'wrapped_priv', 'wrap_salt', 'auth_salt', 'auth_hash', 'failed_attempts', 'locked_until']);
+    expect(await cols('tip_reporter_keys')).toEqual(['case_id', 'wrapped_priv', 'wrap_salt', 'auth_salt', 'auth_hash']);
+    expect(await cols('tip_followup_guards')).toEqual(['key_hash', 'failed_attempts', 'locked_until']);
     expect(await cols('tip_invites')).toEqual(['id', 'token_hash', 'role', 'display_role', 'activate_on_enroll', 'expires_at', 'used_at']);
     expect(await cols('tip_upload_tokens')).toEqual(['token_hash', 'case_id', 'message_id', 'slot', 'expires_at', 'used_at']);
     expect(await cols('tip_counters')).toEqual(['year', 'last_no']);

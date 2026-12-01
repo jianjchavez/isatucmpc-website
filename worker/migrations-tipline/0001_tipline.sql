@@ -38,7 +38,13 @@ CREATE TABLE tip_reporter_keys (
   wrapped_priv BLOB NOT NULL,
   wrap_salt BLOB NOT NULL,
   auth_salt BLOB NOT NULL,
-  auth_hash BLOB NOT NULL,
+  auth_hash BLOB NOT NULL
+);
+
+-- Follow-up lockout per reference code, known or unknown, so a lock never reveals that a code exists.
+-- key_hash = hex HMAC-SHA-256(TIPLINE_FAKE_SALT_SECRET, "guard|" + code); never the code itself.
+CREATE TABLE tip_followup_guards (
+  key_hash TEXT PRIMARY KEY,
   failed_attempts INTEGER NOT NULL DEFAULT 0,
   locked_until TEXT
 );

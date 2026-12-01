@@ -16,6 +16,7 @@ type C = Context<{ Bindings: TiplineEnv }>;
 export const VAULT_ROLE = 'Vault (sealed envelope)';
 export const MAX_FILES = 5;
 export const MAX_FILES_BYTES = 10 * 1024 * 1024;
+const MAX_CASE_FILES_BYTES = 50 * 1024 * 1024; // report plus all replies
 export const MAX_REPORT_CT = Math.ceil((256 * 1024 * 4) / 3); // 256 KB of ciphertext as base64url
 export const MAX_BODY_BYTES = 512 * 1024;
 const UPLOAD_TTL_MS = 30 * 60_000;
@@ -60,13 +61,15 @@ export async function inBackground(c: C, work: Promise<unknown>): Promise<void> 
   }
 }
 
-/** Upload tokens for `count` slots, bound to the case and (for a reply) the message. */
+/** Upload tokens for `count` slots, bound to the case and (for a reply) the message.
+ *  A reply's tokens are written only if its message row exists, so a refused reply leaves none. */
 export async function issueUploads(db: D1Database, caseId: string, messageId: string | null, count: number, now: Date) {
   const expiresAt = new Date(now.getTime() + UPLOAD_TTL_MS).toISOString();
   const uploads = Array.from({ length: count }, (_, i) => ({ slot: i + 1, token: randomB64(32) }));
   const statements = await Promise.all(uploads.map(async u => db.prepare(
-    'INSERT INTO tip_upload_tokens (token_hash, case_id, message_id, slot, expires_at) VALUES (?, ?, ?, ?, ?)',
-  ).bind(await sha256Hex(u.token), caseId, messageId, u.slot, expiresAt)));
+    `INSERT INTO tip_upload_tokens (token_hash, case_id, message_id, slot, expires_at)
+     SELECT ?, ?, ?, ?, ? WHERE ? IS NULL OR EXISTS (SELECT 1 FROM tip_messages WHERE id = ?)`,
+  ).bind(await sha256Hex(u.token), caseId, messageId, u.slot, expiresAt, messageId, messageId)));
   return { uploads, statements };
 }
 
@@ -193,10 +196,18 @@ export async function submitReport(c: C) {
   return c.json({ code, caseId: body.caseId, uploads }, 201);
 }
 
-// The 10 MB cap applies per report and per reply (message_id NULL = the original report).
-const filesTotal = (e: Env, caseId: string, messageId: string | null) =>
-  e.TIP_DB.prepare('SELECT COALESCE(SUM(size), 0) AS total FROM tip_files WHERE case_id = ? AND message_id IS ?')
-    .bind(caseId, messageId).first<{ total: number }>().then(r => r!.total);
+// 10 MB per report and per reply (message_id NULL = the original report); 50 MB per case in all.
+const filesTotals = (e: Env, caseId: string, messageId: string | null) =>
+  e.TIP_DB.prepare(`SELECT COALESCE(SUM(CASE WHEN message_id IS ? THEN size END), 0) AS message, COALESCE(SUM(size), 0) AS kase
+    FROM tip_files WHERE case_id = ?`).bind(messageId, caseId).first<{ message: number; kase: number }>().then(r => r!);
+
+/** Which cap a file of `size` would break, if any. */
+async function overCap(e: Env, caseId: string, messageId: string | null, size: number): Promise<string | null> {
+  const t = await filesTotals(e, caseId, messageId);
+  if (size > MAX_FILES_BYTES || t.message + size > MAX_FILES_BYTES) return 'too-large';
+  if (t.kase + size > MAX_CASE_FILES_BYTES) return 'case-storage-full';
+  return null;
+}
 
 export async function uploadFile(c: C) {
   const e = env(c);
@@ -209,15 +220,16 @@ export async function uploadFile(c: C) {
 
   const tokenHash = await sha256Hex(token);
   const now = new Date().toISOString();
-  const valid = await e.TIP_DB.prepare(`SELECT message_id FROM tip_upload_tokens WHERE token_hash = ? AND case_id = ? AND slot = ?
-    AND used_at IS NULL AND expires_at > ?`).bind(tokenHash, caseId, slot, now).first<{ message_id: string | null }>();
+  // A disposed case takes no files, even with a live token.
+  const valid = await e.TIP_DB.prepare(`SELECT t.message_id FROM tip_upload_tokens t JOIN tip_cases c ON c.id = t.case_id
+    WHERE t.token_hash = ? AND t.case_id = ? AND t.slot = ? AND t.used_at IS NULL AND t.expires_at > ? AND c.disposed_at IS NULL`)
+    .bind(tokenHash, caseId, slot, now).first<{ message_id: string | null }>();
   if (!valid) return c.json({ error: 'upload-token-invalid' }, 403);
 
   const bytes = new Uint8Array(await c.req.arrayBuffer());
   if (bytes.length === 0) return c.json({ error: 'invalid-body' }, 400);
-  if (bytes.length > MAX_FILES_BYTES || (await filesTotal(e, caseId, valid.message_id)) + bytes.length > MAX_FILES_BYTES) {
-    return c.json({ error: 'too-large' }, 413);
-  }
+  const over = await overCap(e, caseId, valid.message_id, bytes.length);
+  if (over) return c.json({ error: over }, 413);
   const claimed = await e.TIP_DB.prepare('UPDATE tip_upload_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ? RETURNING slot')
     .bind(now, tokenHash, now).first();
   if (!claimed) return c.json({ error: 'upload-token-invalid' }, 403);
@@ -225,20 +237,22 @@ export async function uploadFile(c: C) {
   // Random object key: never the case code or id.
   const r2Key = randomB64(24);
   await e.TIP_FILES.put(r2Key, bytes);
-  // The size cap is re-checked inside the insert so parallel uploads cannot pass it together.
+  // Both size caps are re-checked inside the insert so parallel uploads cannot pass them together.
   let inserted: D1Result;
   try {
     inserted = await e.TIP_DB.prepare(`INSERT INTO tip_files (id, case_id, message_id, r2_key, size, iv, created_at)
     SELECT ?, ?, ?, ?, ?, ?, ?
-    WHERE (SELECT COALESCE(SUM(size), 0) FROM tip_files WHERE case_id = ? AND message_id IS ?) + ? <= ?`)
-    .bind(crypto.randomUUID(), caseId, valid.message_id, r2Key, bytes.length, fileIv, now, caseId, valid.message_id, bytes.length, MAX_FILES_BYTES).run();
+    WHERE (SELECT COALESCE(SUM(size), 0) FROM tip_files WHERE case_id = ? AND message_id IS ?) + ? <= ?
+      AND (SELECT COALESCE(SUM(size), 0) FROM tip_files WHERE case_id = ?) + ? <= ?`)
+    .bind(crypto.randomUUID(), caseId, valid.message_id, r2Key, bytes.length, fileIv, now,
+      caseId, valid.message_id, bytes.length, MAX_FILES_BYTES, caseId, bytes.length, MAX_CASE_FILES_BYTES).run();
   } catch (err) {
     await e.TIP_FILES.delete(r2Key);
     throw err;
   }
   if (!inserted.meta.changes) {
     await e.TIP_FILES.delete(r2Key);
-    return c.json({ error: 'too-large' }, 413);
+    return c.json({ error: (await overCap(e, caseId, valid.message_id, bytes.length)) ?? 'too-large' }, 413);
   }
   return c.json({ ok: true });
 }

@@ -220,7 +220,6 @@ describe('tipline public intake', () => {
       wrap_salt: body.reporterKey.wrappedPriv.salt,
       auth_salt: body.reporterKey.authSalt,
       auth_hash: await sha256Hex(authToken),
-      failed_attempts: 0,
     });
     const everything = await allRowsText();
     for (const secret of [MARKER, 'PLAINTEXT-MARKER', phrase, authToken]) expect(everything).not.toContain(secret);

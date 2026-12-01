@@ -44,7 +44,7 @@ tipline.put('/reports/:caseId/files/:slot', capBody(MAX_FILES_BYTES), uploadFile
 // Reporter follow-up (spec 4.2): code + phrase-derived token; replies are sealed in the browser.
 tipline.post('/follow-up/salts', capBody(4 * 1024), getSalts);
 tipline.post('/follow-up', capBody(4 * 1024), getThread);
-tipline.post('/follow-up/messages', capBody(256 * 1024), postReply);
+tipline.post('/follow-up/messages', capBody(MAX_BODY_BYTES), postReply);
 
 // Never fall back to Hono's default handler, which logs the error.
 tipline.onError((_err, c) => c.json({ error: 'server-error' }, 500));
