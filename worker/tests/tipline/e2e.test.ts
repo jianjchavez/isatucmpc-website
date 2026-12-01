@@ -58,8 +58,8 @@ const json = async <T = any>(res: Response, want = 200): Promise<T> => {
   return res.json<T>();
 };
 
-/** What the enrolment page does: generate a key, protect it with a passphrase, post it with the invite. */
-async function enrol(inviteToken: string, username: string) {
+/** What the enrollment page does: generate a key, protect it with a passphrase, post it with the invite. */
+async function enroll(inviteToken: string, username: string) {
   const kp = await generateKeyPair();
   await json(await call('POST', '/auth/enroll', {
     inviteToken, username, password: PASSWORD, pub: kp.pub, fingerprint: kp.fingerprint,
@@ -129,21 +129,21 @@ describe('ethics tip line end to end', () => {
     expect(await refused.json()).toEqual({ error: 'no-recipients' });
     expect(await env.TIP_DB.prepare('SELECT COUNT(*) AS n FROM tip_cases').first('n')).toBe(0);
 
-    // 1. Bootstrap Chair: the bootstrap invite (activate_on_enroll) activates the first Ethics key on enrolment.
+    // 1. Bootstrap Chair: the bootstrap invite (activate_on_enroll) activates the first Ethics key on enrollment.
     const bootstrap = `tok-${crypto.randomUUID()}`;
     await env.TIP_DB.prepare(`INSERT INTO tip_invites (id, token_hash, role, display_role, username, activate_on_enroll, expires_at)
       VALUES (?, ?, 'ethics', 'Ethics Committee Chair', 'chair', 1, ?)`)
       .bind(crypto.randomUUID(), await hex(bootstrap), new Date(Date.now() + 86_400_000).toISOString()).run();
-    await enrol(bootstrap, 'chair');
+    await enroll(bootstrap, 'chair');
     const chair = await signIn('chair');
 
-    // 2. Before any report: with only the Chair active, recipients exist. Member B enrols with the second bootstrap
+    // 2. Before any report: with only the Chair active, recipients exist. Member B enrolls with the second bootstrap
     //    invite (issued by the operator, so the Chair may activate it: two-person rule).
     const bootstrapB = `tok-${crypto.randomUUID()}`;
     await env.TIP_DB.prepare(`INSERT INTO tip_invites (id, token_hash, role, display_role, username, activate_on_enroll, expires_at)
       VALUES (?, ?, 'ethics', 'Ethics Committee Member', 'memberb', 0, ?)`)
       .bind(crypto.randomUUID(), await hex(bootstrapB), new Date(Date.now() + 86_400_000).toISOString()).run();
-    const kpB = await enrol(bootstrapB, 'memberb');
+    const kpB = await enroll(bootstrapB, 'memberb');
 
     // 3. The Chair activates B. No cases exist yet, so the re-seal list is empty.
     const members = await json<{ members: { id: string; fingerprint: string; status: string }[] }>(await call('GET', '/members', undefined, chair.token));
@@ -198,11 +198,11 @@ describe('ethics tip line end to end', () => {
     const bView = await json<any>(await call('GET', `/cases/${caseId}`, undefined, b.token));
     expect(JSON.parse(dec(await openSealed(await unwrapContentKey(bView.myKey, caseId, b.priv), bView.report)))).toEqual({ text: REPORT });
 
-    // 5b. A late member C enrols after the case exists. The Chair issued the invite, so B activates it: B's browser
+    // 5b. A late member C enrolls after the case exists. The Chair issued the invite, so B activates it: B's browser
     //     unwraps the case key with B's own key and re-seals it to C (the server never sees it). C then decrypts.
     const invC = await json<{ inviteUrl: string }>(await call('POST', '/invites',
       { role: 'ethics', displayRole: 'Ethics Committee Member', username: 'memberc' }, a.token));
-    const kpC = await enrol(invC.inviteUrl.split('#')[1], 'memberc');
+    const kpC = await enroll(invC.inviteUrl.split('#')[1], 'memberc');
     const cRow = (await json<{ members: { id: string; fingerprint: string; pub: string }[] }>(await call('GET', '/members', undefined, b.token)))
       .members.find(m => m.fingerprint === kpC.fingerprint)!;
     expect((await call('POST', `/members/${cRow.id}/activate`, { keys: [] }, a.token)).status).toBe(403);
@@ -228,10 +228,10 @@ describe('ethics tip line end to end', () => {
     expect(fromMember).toHaveLength(1);
     expect(dec(await openSealed(rCk, { iv: fromMember[0].iv, ct: fromMember[0].ct }))).toBe(MESSAGE);
 
-    // 7. The Chair invites an audit member, who enrols and is activated (no keys).
+    // 7. The Chair invites an audit member, who enrolls and is activated (no keys).
     const invAudit = await json<{ inviteUrl: string }>(await call('POST', '/invites',
       { role: 'audit', displayRole: 'Audit Committee Member', username: 'auditor' }, a.token));
-    const kpAudit = await enrol(invAudit.inviteUrl.split('#')[1], 'auditor');
+    const kpAudit = await enroll(invAudit.inviteUrl.split('#')[1], 'auditor');
     const roster = await json<{ members: { id: string; fingerprint: string; pub: string }[] }>(await call('GET', '/members', undefined, a.token));
     const auditRow = roster.members.find(m => m.fingerprint === kpAudit.fingerprint)!;
     // The Chair issued the invite, so member B activates it (two-person rule).

@@ -66,7 +66,7 @@ const offlineText: [string, string, number][] = [
             <select id="ev-inv-role" name="role" class={input}><option value="ethics">Ethics Committee</option><option value="audit">Audit Committee</option></select></div>
           <div><label for="ev-inv-drole" class={label}>Role shown with the fingerprint</label><input id="ev-inv-drole" name="displayRole" required maxlength="60" placeholder="Ethics Committee Member" class={input} /></div>
           <div><label for="ev-inv-user" class={label}>Username</label><input id="ev-inv-user" name="username" required pattern="[A-Za-z0-9._-]{3,40}" autocomplete="off" class={input} /></div>
-          <div><label for="ev-inv-replaces" class={label}>Re-enrolment of</label><select id="ev-inv-replaces" name="replaces" class={input}></select></div>
+          <div><label for="ev-inv-replaces" class={label}>Re-enrollment of</label><select id="ev-inv-replaces" name="replaces" class={input}></select></div>
         </div>
         <button type="submit" class={submit} disabled>Create invite link</button>
         <div id="ev-invite-out" role="status"></div>

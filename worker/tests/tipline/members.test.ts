@@ -14,7 +14,7 @@ const PASSWORD = 'correct horse battery staple';
 const TABLES = ['tip_cases', 'tip_case_keys', 'tip_members', 'tip_invites', 'tip_grants', 'tip_blocks']; // tip_events is append-only
 
 type Kp = Awaited<ReturnType<typeof generateKeyPair>>;
-type Enrolled = { id: string; kp: Kp; username: string };
+type Enrollled = { id: string; kp: Kp; username: string };
 
 const emails: { to: string[]; subject: string; html: string }[] = [];
 const pending: Promise<unknown>[] = [];
@@ -66,7 +66,7 @@ async function enrolBody(inviteToken: string, username: string, kp?: Kp) {
   } };
 }
 
-async function enrol(inviteToken: string, username: string): Promise<Enrolled & { status: string }> {
+async function enroll(inviteToken: string, username: string): Promise<Enrollled & { status: string }> {
   const { kp, body } = await enrolBody(inviteToken, username);
   const res = await call('POST', '/auth/enroll', body);
   expect(res.status, await res.clone().text()).toBe(200);
@@ -83,7 +83,7 @@ const tokenOf = async (username: string) => (await login(username)).body.token a
 
 /** The first Chair (bootstrap invite) and their session token. */
 async function chair() {
-  const m = await enrol(await invite('chair', { activate: true }), 'chair');
+  const m = await enroll(await invite('chair', { activate: true }), 'chair');
   return { ...m, token: await tokenOf('chair') };
 }
 
@@ -119,7 +119,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-describe('invites and enrolment', () => {
+describe('invites and enrollment', () => {
   it('invite is single-use and expires after 7 days', async () => {
     const c = await chair();
     const res = await call('POST', '/invites', { role: 'ethics', displayRole: 'Ethics Committee Member', username: 'Member1' }, c.token);
@@ -138,7 +138,7 @@ describe('invites and enrolment', () => {
     expect(days).toBeGreaterThan(6.99);
     expect(days).toBeLessThanOrEqual(7);
 
-    const first = await enrol(token, 'member1');
+    const first = await enroll(token, 'member1');
     expect(first.status).toBe('pending');
     const again = await call('POST', '/auth/enroll', (await enrolBody(token, 'member1')).body);
     expect(again.status).toBe(400);
@@ -156,13 +156,13 @@ describe('invites and enrolment', () => {
 
   it('only an active ethics member issues invites', async () => {
     await chair();
-    const p = await enrol(await invite('pending1'), 'pending1');
+    const p = await enroll(await invite('pending1'), 'pending1');
     const res = await call('POST', '/invites', { role: 'ethics', displayRole: 'X', username: 'someone' }, await tokenOf(p.username));
     expect(res.status).toBe(403);
     expect((await call('POST', '/invites', { role: 'ethics', displayRole: 'X', username: 'someone' })).status).toBe(401);
   });
 
-  it('enrol rejects a fingerprint that does not match pub', async () => {
+  it('enroll rejects a fingerprint that does not match pub', async () => {
     const token = await invite('member1');
     const { body } = await enrolBody(token, 'member1');
     const other = await generateKeyPair();
@@ -170,10 +170,10 @@ describe('invites and enrolment', () => {
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({ error: 'fingerprint-mismatch' });
     // The invite was not burnt by the refused attempt.
-    expect((await enrol(token, 'member1')).status).toBe('pending');
+    expect((await enroll(token, 'member1')).status).toBe('pending');
   });
 
-  it('enrol rejects unknown fields and a bad alert email', async () => {
+  it('enroll rejects unknown fields and a bad alert email', async () => {
     const token = await invite('member1');
     const { body } = await enrolBody(token, 'member1');
     expect((await call('POST', '/auth/enroll', { ...body, extra: 1 })).status).toBe(400);
@@ -181,14 +181,14 @@ describe('invites and enrolment', () => {
     expect((await call('POST', '/auth/enroll', { ...body, pub: 'AAAA' })).status).toBe(400);
   });
 
-  it('bootstrap invite activates on enrol, others stay pending', async () => {
+  it('bootstrap invite activates on enroll, others stay pending', async () => {
     const c = await chair();
     expect(await statusOf(c.id)).toBe('active');
-    const m = await enrol(await invite('member1'), 'member1');
+    const m = await enroll(await invite('member1'), 'member1');
     expect(m.status).toBe('pending');
     expect(await statusOf(m.id)).toBe('pending');
     // A second bootstrap invite while an active Ethics member exists does not self-activate ...
-    const late = await enrol(await invite('member2', { activate: true }), 'member2');
+    const late = await enroll(await invite('member2', { activate: true }), 'member2');
     expect(late.status).toBe('pending');
     // ... and cannot take over the Chair's username either.
     const { body } = await enrolBody(await invite('chair', { activate: true }), 'chair');
@@ -231,10 +231,10 @@ describe('invites and enrolment', () => {
     expect((await call('GET', '/members', undefined, c.token)).status).toBe(401);
   });
 
-  it('re-enrolment deactivates the old key and needs activation', async () => {
+  it('re-enrollment deactivates the old key and needs activation', async () => {
     const c = await chair();
-    const m = await enrol(await invite('member1'), 'member1');
-    const second = await enrol(await invite('member2'), 'member2');
+    const m = await enroll(await invite('member1'), 'member1');
+    const second = await enroll(await invite('member2'), 'member2');
     expect((await call('POST', `/members/${second.id}/activate`, { keys: [] }, c.token)).status).toBe(200);
     const caseId = await addCase();
     const ck = await newContentKey();
@@ -242,10 +242,10 @@ describe('invites and enrolment', () => {
     expect(res.status).toBe(200);
     const oldToken = await tokenOf('member1');
 
-    // The member forgot the passphrase: the Chair issues a re-enrolment invite for the same username.
+    // The member forgot the passphrase: the Chair issues a re-enrollment invite for the same username.
     res = await call('POST', '/invites', { role: 'ethics', displayRole: 'Ethics Committee Member', username: 'member1', replacesMemberId: m.id }, c.token);
     expect(res.status).toBe(200);
-    const again = await enrol((await res.json<{ inviteUrl: string }>()).inviteUrl.split('#')[1], 'member1');
+    const again = await enroll((await res.json<{ inviteUrl: string }>()).inviteUrl.split('#')[1], 'member1');
     expect(again.status).toBe('pending');
     // Until the new key is activated, the old one stays active with its keys.
     expect(await statusOf(m.id)).toBe('active');
@@ -260,7 +260,7 @@ describe('invites and enrolment', () => {
     // The old row cannot approve its own replacement.
     expect((await call('POST', `/members/${again.id}/activate`, { keys: [] }, oldToken)).status).toBe(403);
 
-    // The Chair issued the re-enrolment invite, so the Chair may not activate its key (two-person rule) ...
+    // The Chair issued the re-enrollment invite, so the Chair may not activate its key (two-person rule) ...
     const rekey = { keys: [{ caseId, wrapped: await wrapContentKey(ck, caseId, again.kp) }] };
     res = await call('POST', `/members/${again.id}/activate`, rekey, c.token);
     expect(res.status).toBe(403);
@@ -281,17 +281,17 @@ describe('invites and enrolment', () => {
     await expect(unwrapContentKey(stored, caseId, m.kp.privPkcs8)).rejects.toThrow();
   });
 
-  it('an invite for one username cannot enrol another', async () => {
+  it('an invite for one username cannot enroll another', async () => {
     const token = await invite('member1');
     const res = await call('POST', '/auth/enroll', (await enrolBody(token, 'member2')).body);
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ error: 'invite-mismatch' });
-    expect((await enrol(token, 'MEMBER1')).status).toBe('pending');
+    expect((await enroll(token, 'MEMBER1')).status).toBe('pending');
   });
 
-  it('enrolling over an existing username without a replaces invite is refused; the member keeps status and keys', async () => {
+  it('enrollling over an existing username without a replaces invite is refused; the member keeps status and keys', async () => {
     const c = await chair();
-    const m = await enrol(await invite('member1'), 'member1');
+    const m = await enroll(await invite('member1'), 'member1');
     const caseId = await addCase();
     await call('POST', `/members/${m.id}/activate`, { keys: [{ caseId, wrapped: await wrapContentKey(await newContentKey(), caseId, m.kp) }] }, c.token);
     // POST /invites refuses it ...
@@ -303,7 +303,7 @@ describe('invites and enrolment', () => {
     expect(res.status).toBe(409);
     res = await call('POST', '/invites', { role: 'ethics', displayRole: 'X', username: 'member2', replacesMemberId: m.id }, c.token);
     expect(res.status).toBe(409);
-    // A stray invite row without replaces is refused at enrolment too.
+    // A stray invite row without replaces is refused at enrollment too.
     const { body } = await enrolBody(await invite('member1'), 'member1');
     res = await call('POST', '/auth/enroll', body);
     expect(res.status).toBe(409);
@@ -312,7 +312,7 @@ describe('invites and enrolment', () => {
     expect(await env.TIP_DB.prepare('SELECT COUNT(*) AS n FROM tip_case_keys WHERE recipient_fingerprint = ?').bind(m.kp.fingerprint).first('n')).toBe(1);
   });
 
-  it('enrolling with the vault key or a key already holding case keys is refused', async () => {
+  it('enrollling with the vault key or a key already holding case keys is refused', async () => {
     const vaultBody = { ...(await enrolBody(await invite('member1'), 'member1', vault)).body };
     let res = await call('POST', '/auth/enroll', vaultBody);
     expect(res.status).toBe(409);
@@ -326,13 +326,13 @@ describe('invites and enrolment', () => {
     expect(await res.json()).toEqual({ error: 'key-in-use' });
   });
 
-  it('enrolment is rate limited and a short session secret is refused', async () => {
+  it('enrollment is rate limited and a short session secret is refused', async () => {
     const token = await invite('member1');
     rateOk = false;
     expect((await call('POST', '/auth/enroll', (await enrolBody(token, 'member1')).body)).status).toBe(429);
     expect(rlKeys).toContain('tipenroll:203.0.113.9');
     rateOk = true;
-    await enrol(token, 'member1');
+    await enroll(token, 'member1');
     const short = await worker.fetch(new Request(`${API}/auth/login`, {
       method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' },
       body: JSON.stringify({ username: 'member1', password: PASSWORD }),
@@ -343,7 +343,7 @@ describe('invites and enrolment', () => {
 
   it('pending member token cannot list cases', async () => {
     await chair();
-    const p = await enrol(await invite('member1'), 'member1');
+    const p = await enroll(await invite('member1'), 'member1');
     const token = await tokenOf(p.username);
     expect((await call('GET', '/cases', undefined, token)).status).toBe(403);
     expect((await call('GET', '/members', undefined, token)).status).toBe(403);
@@ -353,7 +353,7 @@ describe('invites and enrolment', () => {
 
   it('GET /members lists status, fingerprint, public key and activatedBy, never secrets', async () => {
     const c = await chair();
-    const m = await enrol(await invite('auditor', { role: 'audit' }), 'auditor');
+    const m = await enroll(await invite('auditor', { role: 'audit' }), 'auditor');
     await call('POST', `/members/${m.id}/activate`, { keys: [] }, c.token);
     const res = await call('GET', '/members', undefined, c.token);
     const { members } = await res.json<{ members: any[] }>();
@@ -374,9 +374,9 @@ describe('activation and deactivation', () => {
 
   it('audit member cannot activate anyone', async () => {
     const c = await chair();
-    const a = await enrol(await invite('auditor', { role: 'audit' }), 'auditor');
+    const a = await enroll(await invite('auditor', { role: 'audit' }), 'auditor');
     expect((await call('POST', `/members/${a.id}/activate`, { keys: [] }, c.token)).status).toBe(200);
-    const m = await enrol(await invite('member1'), 'member1');
+    const m = await enroll(await invite('member1'), 'member1');
     const res = await call('POST', `/members/${m.id}/activate`, { keys: [] }, await tokenOf('auditor'));
     expect(res.status).toBe(403);
     expect(await statusOf(m.id)).toBe('pending');
@@ -387,7 +387,7 @@ describe('activation and deactivation', () => {
   it('audit target takes no keys', async () => {
     const c = await chair();
     const caseId = await addCase();
-    const a = await enrol(await invite('auditor', { role: 'audit' }), 'auditor');
+    const a = await enroll(await invite('auditor', { role: 'audit' }), 'auditor');
     const w = await wrapContentKey(await newContentKey(), caseId, a.kp);
     const res = await call('POST', `/members/${a.id}/activate`, { keys: [{ caseId, wrapped: w }] }, c.token);
     expect(res.status).toBe(400);
@@ -396,7 +396,7 @@ describe('activation and deactivation', () => {
 
   it('ethics activation without keys for every case → 409', async () => {
     const c = await chair();
-    const m = await enrol(await invite('member1'), 'member1');
+    const m = await enroll(await invite('member1'), 'member1');
     const open = [await addCase(), await addCase()];
     await addCase(true); // disposed: needs no key
     const ck = await newContentKey();
@@ -435,7 +435,7 @@ describe('activation and deactivation', () => {
 
   it('activation and deactivation alert all key holders and the Board Chair address', async () => {
     const c = await chair();
-    const m = await enrol(await invite('member1'), 'member1');
+    const m = await enroll(await invite('member1'), 'member1');
     const caseId = await addCase();
     // The Chair keeps a key for the case, so member1 can leave without orphaning it.
     await env.TIP_DB.prepare("INSERT INTO tip_case_keys (case_id, recipient_fingerprint, recipient_kind, wrapped_ck, eph_pub) VALUES (?, ?, 'member', 'a.b', 'c')")
@@ -478,7 +478,7 @@ describe('activation and deactivation', () => {
 
   it('two concurrent deactivations of the last two ethics members leave exactly one active', async () => {
     const c = await chair();
-    const m = await enrol(await invite('member1'), 'member1');
+    const m = await enroll(await invite('member1'), 'member1');
     await call('POST', `/members/${m.id}/activate`, { keys: [] }, c.token);
     const mt = await tokenOf('member1');
     const [a, b] = await Promise.all([
@@ -502,11 +502,11 @@ describe('final review fixes', () => {
 
   it('I1: the member who issued an invite cannot activate the key it produced; another member can', async () => {
     const c = await chair();
-    const b = await enrol(await invite('memberb'), 'memberb'); // operator (bootstrap) invite: issued_by NULL
+    const b = await enroll(await invite('memberb'), 'memberb'); // operator (bootstrap) invite: issued_by NULL
     expect((await activateBy(b.id, c.token)).status).toBe(200);
     const res = await call('POST', '/invites', { role: 'ethics', displayRole: 'Ethics Committee Member', username: 'ghost' }, c.token);
     expect(res.status).toBe(200);
-    const ghost = await enrol((await res.json<{ inviteUrl: string }>()).inviteUrl.split('#')[1], 'ghost');
+    const ghost = await enroll((await res.json<{ inviteUrl: string }>()).inviteUrl.split('#')[1], 'ghost');
     expect(await env.TIP_DB.prepare('SELECT issued_by FROM tip_invites WHERE username = ?').bind('ghost').first('issued_by')).toBe(c.id);
     expect(await env.TIP_DB.prepare('SELECT invited_by FROM tip_members WHERE id = ?').bind(ghost.id).first('invited_by')).toBe(c.id);
     const refused = await activateBy(ghost.id, c.token);
@@ -519,8 +519,8 @@ describe('final review fixes', () => {
 
   it('I2: deactivation that would leave a case with no unblocked active key holder is refused', async () => {
     const c = await chair();
-    const b = await enrol(await invite('memberb'), 'memberb');
-    const d = await enrol(await invite('memberd'), 'memberd');
+    const b = await enroll(await invite('memberb'), 'memberb');
+    const d = await enroll(await invite('memberd'), 'memberd');
     expect((await activateBy(b.id, c.token)).status).toBe(200);
     expect((await activateBy(d.id, c.token)).status).toBe(200);
     const caseId = await addCase();
@@ -544,7 +544,7 @@ describe('final review fixes', () => {
 
   it('I5: retiring a key revokes its live grants; GET /cases/:id lists grants of active members only', async () => {
     const c = await chair();
-    const a = await enrol(await invite('auditor', { role: 'audit' }), 'auditor');
+    const a = await enroll(await invite('auditor', { role: 'audit' }), 'auditor');
     expect((await activateBy(a.id, c.token)).status).toBe(200);
     const caseId = await addCase();
     await keyRow(caseId, c.kp.fingerprint);
@@ -573,11 +573,11 @@ describe('ceremony scripts', () => {
     expect(out.command).toContain(await sha(out.token));
     expect(out.command).not.toContain(out.token);
     expect(out.command).toContain("'ethics', 'Ethics Committee Chair', 'chair', 1, '2026-12-08T00:00:00.000Z'");
-    // The printed SQL works against the real schema and the invite activates on enrol.
+    // The printed SQL works against the real schema and the invite activates on enroll.
     await env.TIP_DB.prepare(out.sql).run();
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-12-02T00:00:00.000Z'));
-    expect((await enrol(out.token, 'chair')).status).toBe('active');
+    expect((await enroll(out.token, 'chair')).status).toBe('active');
   });
 
   it('bootstrap --member prints a plain invite with no issuer that the Chair may activate', async () => {
@@ -585,7 +585,7 @@ describe('ceremony scripts', () => {
     expect(out.sql).toContain("'ethics', 'Ethics Committee Member', 'second', 0, '");
     await env.TIP_DB.prepare(out.sql).run();
     const c = await chair();
-    const m = await enrol(out.token, 'second');
+    const m = await enroll(out.token, 'second');
     expect(m.status).toBe('pending');
     expect(await env.TIP_DB.prepare('SELECT invited_by FROM tip_members WHERE id = ?').bind(m.id).first('invited_by')).toBeNull();
     expect((await call('POST', `/members/${m.id}/activate`, { keys: [] }, c.token)).status).toBe(200);

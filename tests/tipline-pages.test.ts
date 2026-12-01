@@ -139,7 +139,7 @@ describe('committee viewer sources', () => {
   const viewerPage = readFileSync('src/pages/ethics/index.astro', 'utf8');
   const enrollPage = readFileSync('src/pages/ethics/enroll.astro', 'utf8');
   const comps = ['src/components/EthicsViewer.astro', 'src/components/EthicsEnroll.astro'].map(f => [f, readFileSync(f, 'utf8')] as const);
-  it('the viewer and enrol clients render only when TIPLINE_COMMITTEE_LIVE is on (separate from the public switch)', () => {
+  it('the viewer and enroll clients render only when TIPLINE_COMMITTEE_LIVE is on (separate from the public switch)', () => {
     expect(viewerPage).toContain('{TIPLINE_COMMITTEE_LIVE ? <EthicsViewer /> : (');
     expect(enrollPage).toContain('{TIPLINE_COMMITTEE_LIVE ? <EthicsEnroll /> : (');
     for (const p of [viewerPage, enrollPage]) expect(p).not.toMatch(/\bTIPLINE_LIVE\b/);
@@ -173,7 +173,7 @@ describe('committee viewer sources', () => {
   it('the sitemap leaves out /ethics/', () => {
     expect(readFileSync('astro.config.mjs', 'utf8')).toContain("!page.includes('/ethics/')");
   });
-  it('the enrol page reads the invite token from the fragment and removes it from the URL', () => {
+  it('the enroll page reads the invite token from the fragment and removes it from the URL', () => {
     const src = readFileSync('src/components/tipline-viewer-enroll.ts', 'utf8');
     expect(src).toContain('location.hash');
     expect(src).toContain("history.replaceState(null, '', location.pathname)");
@@ -246,7 +246,7 @@ describe('fix round 2: no autofill of report or case text; 401 locks everywhere'
     }
     expect(n).toBe(9);
   });
-  it('the enrol page lets a password manager see only the username and the new sign-in password', () => {
+  it('the enroll page lets a password manager see only the username and the new sign-in password', () => {
     const src = files[3][1];
     for (const m of src.matchAll(/<input\b[^>]*>/g)) {
       const ac = m[0].match(/autocomplete="([^"]*)"/)?.[1];

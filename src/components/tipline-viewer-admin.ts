@@ -53,7 +53,7 @@ function activation(m: Member, out: HTMLElement): HTMLElement {
   const check = el('input', { attrs: { type: 'checkbox', id } });
   return el('div', { className: 'space-y-2' },
     el('label', { className: 'flex gap-2 items-center', attrs: { for: id } }, check,
-      'The member read this fingerprint aloud to me, and it matches the one on their enrolment screen.'),
+      'The member read this fingerprint aloud to me, and it matches the one on their enrollment screen.'),
     button('Activate this key', async () => {
       if (!check.checked) return say(out, 'Confirm the fingerprint aloud with the member first.', false);
       try {

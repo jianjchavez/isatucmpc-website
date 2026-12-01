@@ -3,7 +3,7 @@
 // (issued_by NULL), so any active Ethics member may activate the key they produce.
 // Usage: node scripts/tipline-bootstrap.mjs <chair-username> [SITE_URL]            the Chair's invite
 //        node scripts/tipline-bootstrap.mjs <username> [SITE_URL] --member        the second Ethics member's invite
-// (SITE_URL default https://isatucmpc.coop.) The Chair's invite activates on enrolment only while no Ethics key is
+// (SITE_URL default https://isatucmpc.coop.) The Chair's invite activates on enrollment only while no Ethics key is
 // active. The second member's key stays pending until the Chair activates it; after that the issuer of an invite never
 // activates the key it produces (two-person rule), so two active members are needed before anyone else is added.
 // The URL is printed once: hand it over on paper. Only the SHA-256 of the token goes into D1.

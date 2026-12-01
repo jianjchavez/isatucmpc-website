@@ -381,13 +381,13 @@ describe('blocks', () => {
       .toEqual({ blocked_by_1: a.id, blocked_by_2: b.id });
   });
 
-  it('blocks follow the member across re-enrolment', async () => {
+  it('blocks follow the member across re-enrollment', async () => {
     const [a, b, t] = [await member(), await member(), await member()];
     const k1 = await makeCase([a, b, t]);
     const k2 = await makeCase([a, b, t]);
     await call('POST', `/cases/${k1.id}/block`, a.token, { memberId: t.id });
     await call('POST', `/cases/${k1.id}/block`, b.token, { memberId: t.id });
-    // t re-enrols with a new key; a activates it, re-sealing only the cases t may still see.
+    // t re-enrolls with a new key; a activates it, re-sealing only the cases t may still see.
     const kp = await generateKeyPair();
     const newId = crypto.randomUUID();
     const old = await env.TIP_DB.prepare('SELECT username FROM tip_members WHERE id = ?').bind(t.id).first<{ username: string }>();
@@ -405,7 +405,7 @@ describe('blocks', () => {
     expect(await env.TIP_DB.prepare('SELECT 1 FROM tip_case_keys WHERE case_id = ? AND recipient_fingerprint = ?').bind(k1.id, kp.fingerprint).first()).toBeNull();
   });
 
-  it('a re-enrolled blocker keeps their block in force', async () => {
+  it('a re-enrollled blocker keeps their block in force', async () => {
     const [a, b, t] = [await member(), await member(), await member()];
     const k = await makeCase([a, b, t]);
     await call('POST', `/cases/${k.id}/block`, a.token, { memberId: t.id });

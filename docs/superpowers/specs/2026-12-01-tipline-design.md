@@ -56,7 +56,7 @@ Anti-goals: report content in any email, log line, analytics event or plaintext 
 2. Sees status (`received` Received, `assessment` Under assessment, `investigation` Under investigation, `reported` Reported to the Board, `closed` Closed), dates, and messages from the committee; can reply (up to 30 replies per case) and attach files to a reply (10 MB per reply, 50 MB per case). Replies are sealed the same way. Ten wrong tries lock a code for one hour (known and unknown codes alike).
 
 ### 4.3 Committee member
-1. **Enrolment (once per term):** opens an invite link issued by the Ethics Committee Chair (or, for the first Chair, by the bootstrap in 4.5). Sets a sign-in password and, separately, a key passphrase (minimum 5 random words; the page generates a suggestion). The browser creates the member's key pair; the private key is wrapped with the passphrase and stored on the server; the passphrase never leaves the browser. The member's fingerprint is shown and must be read aloud and confirmed by another member before the key becomes active (4.4).
+1. **Enrollment (once per term):** opens an invite link issued by the Ethics Committee Chair (or, for the first Chair, by the bootstrap in 4.5). Sets a sign-in password and, separately, a key passphrase (minimum 5 random words; the page generates a suggestion). The browser creates the member's key pair; the private key is wrapped with the passphrase and stored on the server; the passphrase never leaves the browser. The member's fingerprint is shown and must be read aloud and confirmed by another member before the key becomes active (4.4).
 2. **Sign in** at `/ethics/` (noindex) with username + password; unlock the key with the passphrase (kept in memory for the tab only; auto-lock after 15 minutes idle).
 3. **Case list:** reference code, date received, channel, category, status, days open, deadline flags (7 / 14 / 60 days, 3 months), opened count, last opened by. No content.
 4. **Case view:** decrypts in the browser after a logged fetch. Shows the report, attachments, the thread with the reporter, internal notes (sealed), step-aside records, and the full opening log for the case.
@@ -65,13 +65,13 @@ Anti-goals: report content in any email, log line, analytics event or plaintext 
 7. **Quarterly figures:** counts by category, channel and status; average days to acknowledge and to close; overdue cases. Printable for the Board and the General Assembly (no names, no content).
 
 ### 4.4 Activating a key holder
-A new key becomes active only when **another active Ethics member** confirms its fingerprint in the viewer. That member may not be the key's own holder (same username), and may not be the member who issued the key's invite (`tip_invites.issued_by` → `tip_members.invited_by`; refused `403 issuer-cannot-activate`), so no single member can add a key alone. On activation, the confirming member's browser re-seals the content key of every case that is not disposed to the new key, except cases the new key (or the key it replaces) is blocked from; the server refuses an incomplete set (the server cannot re-seal). A re-enrolment key retires the key it replaces in the same step (blocks carry over; that key's content keys and live Audit grants go). Activation and re-sealing are logged and emailed to all key holders and the Board Chair.
+A new key becomes active only when **another active Ethics member** confirms its fingerprint in the viewer. That member may not be the key's own holder (same username), and may not be the member who issued the key's invite (`tip_invites.issued_by` → `tip_members.invited_by`; refused `403 issuer-cannot-activate`), so no single member can add a key alone. On activation, the confirming member's browser re-seals the content key of every case that is not disposed to the new key, except cases the new key (or the key it replaces) is blocked from; the server refuses an incomplete set (the server cannot re-seal). A re-enrollment key retires the key it replaces in the same step (blocks carry over; that key's content keys and live Audit grants go). Activation and re-sealing are logged and emailed to all key holders and the Board Chair.
 
 Deactivation refuses to leave no active Ethics key (`409 last-key-holder`) or any case that is not disposed without an active Ethics member who holds its key and is not blocked from it (`409 would-orphan-case`). Deactivating a key revokes its live Audit grants.
 
 ### 4.5 Bootstrap and the vault key
 - **Vault key:** generated offline on a laptop by the Ethics Committee Chair with `worker/scripts/tipline-vault-key.mjs`; the private key is written down as **24 BIP-39 words** (the 32-byte P-256 private scalar plus the standard 8-bit SHA-256 checksum), sealed in an envelope signed across the flap by the Chair and the Board Secretary, kept in the coop vault, opened only on a Board resolution (lost keys, or a whole committee replaced). Every report is sealed to the vault key as well; the vault alone never receives a report (`503 no-recipients` until an Ethics key is active).
-- **Bootstrap invites:** the operator prints two invites with `worker/scripts/tipline-bootstrap.mjs` (hash stored in D1, `issued_by` NULL, handed over on paper): the Chair's, which activates on enrolment only while no Ethics key is active, and the second Ethics member's (`--member`), which the Chair activates. After that, members activate each other's invitees (4.4).
+- **Bootstrap invites:** the operator prints two invites with `worker/scripts/tipline-bootstrap.mjs` (hash stored in D1, `issued_by` NULL, handed over on paper): the Chair's, which activates on enrollment only while no Ethics key is active, and the second Ethics member's (`--member`), which the Chair activates. After that, members activate each other's invitees (4.4).
 - **Vault recovery:** `worker/scripts/tipline-vault-recover.mjs` (offline, Node, no dependencies, writes nothing) reads the 24 words at a hidden prompt, rebuilds the key from them and `TIPLINE_VAULT_PUB`, unwraps the exported vault rows of `tip_case_keys` and re-seals each case key to a named member key, printing guarded `INSERT` SQL (optionally also activating that pending key). Then the envelope is re-sealed or the vault key rotated (runbook `worker/README-tipline.md`).
 - **Term change (1-year terms):** new members enroll and are activated first, by a member who is not blocked from any case; then outgoing members are deactivated (4.4 guards). If no working key remains, the vault recovery.
 
@@ -85,7 +85,7 @@ Audit Committee members enroll like Ethics members (role `audit`) but are **not*
 | `/ethics-tipline/` | Report form | `noIndex` false (should be findable); **no Cloudflare Web Analytics** on this page and the next (confirm Pages auto-inject is off or excluded) |
 | `/ethics-tipline/follow-up/` | Reporter status and replies | noindex |
 | `/ethics/` | Committee sign-in, case list, case view, figures | noindex, `Cache-Control: no-store`, own stricter CSP (no third-party script except Turnstile on the public form) |
-| `/ethics/enroll/` | Invite-based enrolment | noindex |
+| `/ethics/enroll/` | Invite-based enrollment | noindex |
 
 Footer and `/contact/` get a link. `docs/ARCHITECTURE.md` updated in the same PR (new pages, R2, CSP).
 
@@ -155,7 +155,7 @@ Cases closed more than `TIPLINE_RETENTION_YEARS` (default 5) years ago (policy S
 ## 11. Testing
 - Worker (vitest, existing setup): every route behind the switch; `open`/`file_open`/`print` events written before content is returned; blocked member gets 403; events table rejects UPDATE/DELETE; no tipline handler logs bodies (test with a spy on `console`); Turnstile failure rejects; phrase lockout after 10 failures for 1 hour.
 - Crypto (vitest in Node WebCrypto): seal → unwrap round trip for member, vault and reporter keys; re-seal on activation; wrong passphrase fails; tampered ciphertext fails (GCM tag).
-- Browser: submit on a phone-size viewport; EXIF removed from a geotagged JPEG; follow-up round trip; member enrolment + activation; print watermark present; CSP has no third-party analytics on `/ethics-tipline/` and `/ethics/`.
+- Browser: submit on a phone-size viewport; EXIF removed from a geotagged JPEG; follow-up round trip; member enrollment + activation; print watermark present; CSP has no third-party analytics on `/ethics-tipline/` and `/ethics/`.
 - Fixture only: no real reports, no real names in tests or seeds.
 
 ## 12. Rollout (runbook `worker/README-tipline.md`)

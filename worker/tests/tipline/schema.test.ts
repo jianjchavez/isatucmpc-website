@@ -31,7 +31,7 @@ describe('tipline schema', () => {
     expect(members.filter(c => c.notnull).map(c => c.name)).toEqual(expect.arrayContaining(['display_name', 'display_role']));
   });
 
-  it('a username has at most one active and one pending row (re-enrolment waits beside the active one)', async () => {
+  it('a username has at most one active and one pending row (re-enrollment waits beside the active one)', async () => {
     const add = (id: string, username: string, status: string) =>
       db().prepare("INSERT INTO tip_members (id, username, display_name, display_role, role, status) VALUES (?, ?, 'A. Member', 'Chair', 'ethics', ?)")
         .bind(id, username, status).run();

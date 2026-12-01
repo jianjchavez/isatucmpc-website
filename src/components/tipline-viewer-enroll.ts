@@ -1,4 +1,4 @@
-// Enrolment (/ethics/enroll/#<invite token>, spec 4.3.1): the browser makes the member's key pair, wraps the
+// Enrollment (/ethics/enroll/#<invite token>, spec 4.3.1): the browser makes the member's key pair, wraps the
 // private key with the passphrase and sends only the wrapped key, the public key and the sign-in password.
 // The invite token is read from the fragment and removed from the address bar at once; nothing is stored.
 import { WORDS } from '~/data/tipline-words';
@@ -55,7 +55,7 @@ export function initEnroll(): void {
         : 'Your key waits for activation. Read this fingerprint aloud to another active Ethics Committee member; they confirm it in the viewer.';
       $('en-done').hidden = false;
     } catch (e) {
-      say(out, (e as Error).message || 'Enrolment failed.', false);
+      say(out, (e as Error).message || 'Enrollment failed.', false);
     } finally {
       submit.disabled = false;
     }

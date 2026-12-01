@@ -1,12 +1,12 @@
 ---
-// Committee enrolment (spec 4.3.1). Rendered only when TIPLINE_COMMITTEE_LIVE is on. The key pair is made in this browser;
+// Committee enrollment (spec 4.3.1). Rendered only when TIPLINE_COMMITTEE_LIVE is on. The key pair is made in this browser;
 // only the passphrase-wrapped private key leaves it. The invite token comes from the URL fragment (never sent in a URL).
 const input = 'w-full border-2 border-rule focus:border-navy rounded-md px-3 py-2 text-sm';
 const label = 'block text-xs font-display font-bold text-navy uppercase tracking-wider mb-1';
 const card = 'bg-white border-t-[3px] border-orange rounded-b-lg p-6 md:p-8';
 ---
 <div id="en-root" class="max-w-xl space-y-4">
-  <h1 class="text-3xl">Enrol your committee key</h1>
+  <h1 class="text-3xl">Enroll your committee key</h1>
   <p class="text-sm text-slate">Use the one-time invite link the Ethics Committee Chair gave you. The sign-in password and the key passphrase are two different secrets: the passphrase never leaves this browser and cannot be recovered.</p>
   <p id="en-error" role="alert" hidden></p>
 
@@ -25,7 +25,7 @@ const card = 'bg-white border-t-[3px] border-orange rounded-b-lg p-6 md:p-8';
       </div>
       <p class="mt-1 text-xs text-slate">Write it on paper and keep it apart from the password. If it is lost, the Chair issues a new invite and another member re-shares the cases.</p>
     </div>
-    <button type="submit" class="px-5 py-2.5 rounded-lg bg-orange text-white font-display font-bold text-sm disabled:opacity-50 disabled:cursor-not-allowed" disabled>Make my key and enrol</button>
+    <button type="submit" class="px-5 py-2.5 rounded-lg bg-orange text-white font-display font-bold text-sm disabled:opacity-50 disabled:cursor-not-allowed" disabled>Make my key and enroll</button>
   </form>
 
   <div id="en-done" class={card} hidden>

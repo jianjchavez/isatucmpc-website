@@ -1,4 +1,4 @@
-// Committee key holders (spec 4.3-4.6): invites, enrolment, sign-in, activation, deactivation.
+// Committee key holders (spec 4.3-4.6): invites, enrollment, sign-in, activation, deactivation.
 // The server never sees a key passphrase or a content key: it stores the passphrase-wrapped private
 // key and the content keys the activating member's browser re-sealed to the new key.
 // Never log a body, a header or the client address in this file.
@@ -27,7 +27,7 @@ const USERNAME = /^[A-Za-z0-9._-]{3,40}$/;
 const EMAIL = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
 const FINGERPRINT = /^[0-9A-F]{4}( [0-9A-F]{4}){3}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-// Unknown usernames still pay for one PBKDF2 run, so timing does not reveal who is enrolled.
+// Unknown usernames still pay for one PBKDF2 run, so timing does not reveal who is enrollled.
 const DUMMY = { hash: '0'.repeat(64), salt: '0'.repeat(32) };
 
 const env = (c: C) => c.env as Env;
@@ -74,7 +74,7 @@ function parseEnrol(b: unknown): EnrolIn | null {
 
 /** POST /auth/enroll: invite token + new key, always for the invite's username. Pending until another
  *  member activates it, except the one-time bootstrap invite while no Ethics key is active at all.
- *  Re-enrolment never touches the old key here; activation retires it (activate below). */
+ *  Re-enrollment never touches the old key here; activation retires it (activate below). */
 export async function enroll(c: C) {
   const e = env(c);
   if (await limited(c, 'tipenroll')) return c.json({ error: 'rate-limited' }, 429);
@@ -89,7 +89,7 @@ export async function enroll(c: C) {
   if (!invite) return c.json({ error: 'invite-invalid' }, 400);
   if (body.username.toLowerCase() !== invite.username) return c.json({ error: 'invite-mismatch' }, 409);
   if (await keyInUse(e, fingerprint)) return c.json({ error: 'key-in-use' }, 409);
-  // Only the member a re-enrolment invite names may hold the username alongside the new key.
+  // Only the member a re-enrollment invite names may hold the username alongside the new key.
   const live = await liveByUsername(e.TIP_DB, invite.username);
   if (live.some(m => m.id !== invite.replaces_member_id)) return c.json({ error: 'username-taken' }, 409);
   const activeEthics = await e.TIP_DB.prepare("SELECT COUNT(*) AS n FROM tip_members WHERE role = 'ethics' AND status = 'active'").first<number>('n');
@@ -118,7 +118,7 @@ export async function enroll(c: C) {
   try {
     await db.batch(statements);
   } catch (err) {
-    // Racing enrolments: the fingerprint column or a username index refuses the second.
+    // Racing enrollments: the fingerprint column or a username index refuses the second.
     if (/UNIQUE constraint failed/.test(String(err))) {
       return c.json({ error: /fingerprint/.test(String(err)) ? 'key-in-use' : 'username-taken' }, 409);
     }
@@ -129,7 +129,7 @@ export async function enroll(c: C) {
 }
 
 /** POST /auth/login: one generic 401 for any failure. Pending members sign in but see no cases.
- *  While a re-enrolment waits, the username has two rows; the new (pending) one is tried first. */
+ *  While a re-enrollment waits, the username has two rows; the new (pending) one is tried first. */
 export async function login(c: C) {
   const e = env(c);
   if (await limited(c, 'tiplogin')) return c.json({ error: 'rate-limited' }, 429);
@@ -155,7 +155,7 @@ export async function login(c: C) {
 }
 
 /** POST /invites (active Ethics only): bound to one username; the token is shown once, only its hash is
- *  stored. `replacesMemberId` (re-enrolment) must name that username's live member of the same role. */
+ *  stored. `replacesMemberId` (re-enrollment) must name that username's live member of the same role. */
 export async function createInvite(c: MC) {
   const db = c.env.TIP_DB!;
   const b = await readJson(c);
@@ -217,7 +217,7 @@ function parseKeys(b: unknown): KeyIn[] | null {
 /** POST /members/:id/activate (active Ethics, not self, not one's own replacement, not a key from an invite the
  *  same person issued: two-person rule, so one member can never add a key alone). An Ethics target must
  *  arrive with its content key re-sealed for every case that is not disposed; an Audit target takes none.
- *  A re-enrolment target retires the key it replaces in the same batch. */
+ *  A re-enrollment target retires the key it replaces in the same batch. */
 export async function activate(c: MC) {
   const db = c.env.TIP_DB!;
   const actor = (await getMember(db, c.var.member.id))!;
@@ -226,7 +226,7 @@ export async function activate(c: MC) {
   if (targetId === actor.id || (target && target.username.toLowerCase() === actor.username.toLowerCase())) {
     return c.json({ error: 'not-self' }, 403);
   }
-  // The issuer is compared as a person (username), so a re-enrolled issuer is still refused.
+  // The issuer is compared as a person (username), so a re-enrollled issuer is still refused.
   const issuer = target?.invited_by ? await getMember(db, target.invited_by) : null;
   if (issuer && issuer.username.toLowerCase() === actor.username.toLowerCase()) return c.json({ error: 'issuer-cannot-activate' }, 403);
   const keys = parseKeys(await readJson(c));

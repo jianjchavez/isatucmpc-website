@@ -296,7 +296,7 @@ export async function blockMember(c: MC) {
   if (!target) return c.json({ error: 'not-found' }, 404);
   if (target.status === 'inactive') return c.json({ error: 'target-not-active' }, 409);
   const db = c.env.TIP_DB!;
-  // Same person, other key (re-enrolment): a self-vote that the vote re-attribution at activation would turn
+  // Same person, other key (re-enrollment): a self-vote that the vote re-attribution at activation would turn
   // into blocker = target.
   const self = await db.prepare('SELECT 1 FROM tip_members WHERE id = ? AND lower(username) = lower(?)').bind(me, target.username).first();
   if (self) return c.json({ error: 'not-self' }, 403);

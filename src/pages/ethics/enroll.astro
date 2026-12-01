@@ -1,14 +1,14 @@
 ---
-// Committee key enrolment by invite (spec 4.3.1, 5): noindex, no-store (public/_headers), no analytics, no Turnstile.
+// Committee key enrollment by invite (spec 4.3.1, 5): noindex, no-store (public/_headers), no analytics, no Turnstile.
 import EthicsShell from '~/components/EthicsShell.astro';
 import EthicsEnroll from '~/components/EthicsEnroll.astro';
 import { TIPLINE_COMMITTEE_LIVE } from '~/data/tipline';
 ---
-<EthicsShell title="Ethics Committee Enrolment" description="Enrolment of an Ethics or Audit Committee key (by invite only)." noIndex={true} thirdParty={false}>
+<EthicsShell title="Ethics Committee Enrollment" description="Enrollment of an Ethics or Audit Committee key (by invite only)." noIndex={true} thirdParty={false}>
   {TIPLINE_COMMITTEE_LIVE ? <EthicsEnroll /> : (
     <div class="bg-white border-t-[3px] border-orange rounded-b-lg p-6 md:p-8 max-w-xl">
       <h1 class="text-2xl">Not yet open</h1>
-      <p class="mt-3 text-sm text-ink">Committee enrolment is not yet open.</p>
+      <p class="mt-3 text-sm text-ink">Committee enrollment is not yet open.</p>
     </div>
   )}
 </EthicsShell>

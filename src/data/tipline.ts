@@ -5,7 +5,7 @@
 /** Off until the rollout (spec 12): the pages show the other channels and "coming soon", no form. */
 export const TIPLINE_LIVE = false;
 
-/** Committee pages /ethics/ and /ethics/enroll/ (spec 12): on first, so the Chair and members enrol and are activated
+/** Committee pages /ethics/ and /ethics/enroll/ (spec 12): on first, so the Chair and members enroll and are activated
  *  and the fingerprints are posted before TIPLINE_LIVE opens the public form. Off = "not yet open", no viewer code. */
 export const TIPLINE_COMMITTEE_LIVE = false;
 
