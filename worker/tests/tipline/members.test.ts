@@ -12,7 +12,7 @@ const API = 'https://forms.isatucmpc.coop/api/tipline';
 const RESEND = 'https://api.resend.com/emails';
 const BOARD_CHAIR = 'board-chair@example.com';
 const PASSWORD = 'correct horse battery staple';
-const TABLES = ['tip_cases', 'tip_case_keys', 'tip_members', 'tip_invites']; // tip_events is append-only
+const TABLES = ['tip_cases', 'tip_case_keys', 'tip_members', 'tip_invites', 'tip_grants', 'tip_blocks']; // tip_events is append-only
 
 type Kp = Awaited<ReturnType<typeof generateKeyPair>>;
 type Enrolled = { id: string; kp: Kp; username: string };
@@ -235,6 +235,8 @@ describe('invites and enrolment', () => {
   it('re-enrolment deactivates the old key and needs activation', async () => {
     const c = await chair();
     const m = await enrol(await invite('member1'), 'member1');
+    const second = await enrol(await invite('member2'), 'member2');
+    expect((await call('POST', `/members/${second.id}/activate`, { keys: [] }, c.token)).status).toBe(200);
     const caseId = await addCase();
     const ck = await newContentKey();
     let res = await call('POST', `/members/${m.id}/activate`, { keys: [{ caseId, wrapped: await wrapContentKey(ck, caseId, m.kp) }] }, c.token);
@@ -259,13 +261,18 @@ describe('invites and enrolment', () => {
     // The old row cannot approve its own replacement.
     expect((await call('POST', `/members/${again.id}/activate`, { keys: [] }, oldToken)).status).toBe(403);
 
-    // Another member re-seals the case to the new key: the swap happens in one step.
-    res = await call('POST', `/members/${again.id}/activate`, { keys: [{ caseId, wrapped: await wrapContentKey(ck, caseId, again.kp) }] }, c.token);
+    // The Chair issued the re-enrolment invite, so the Chair may not activate its key (two-person rule) ...
+    const rekey = { keys: [{ caseId, wrapped: await wrapContentKey(ck, caseId, again.kp) }] };
+    res = await call('POST', `/members/${again.id}/activate`, rekey, c.token);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: 'issuer-cannot-activate' });
+    // ... another member re-seals the case to the new key: the swap happens in one step.
+    res = await call('POST', `/members/${again.id}/activate`, rekey, await tokenOf('member2'));
     expect(res.status).toBe(200);
     expect(await statusOf(again.id)).toBe('active');
     expect(await statusOf(m.id)).toBe('inactive');
     expect(await keyCount(m.kp.fingerprint)).toBe(0);
-    expect(await events('deactivate')).toContainEqual({ member_id: c.id, detail: `${m.id} ${m.kp.fingerprint}` });
+    expect(await events('deactivate')).toContainEqual({ member_id: second.id, detail: `${m.id} ${m.kp.fingerprint}` });
     expect((await call('GET', '/members', undefined, oldToken)).status).toBe(401);
     const row = await env.TIP_DB.prepare('SELECT wrapped_ck, eph_pub FROM tip_case_keys WHERE case_id = ? AND recipient_fingerprint = ?')
       .bind(caseId, again.kp.fingerprint).first<{ wrapped_ck: string; eph_pub: string }>();
@@ -431,6 +438,9 @@ describe('activation and deactivation', () => {
     const c = await chair();
     const m = await enrol(await invite('member1'), 'member1');
     const caseId = await addCase();
+    // The Chair keeps a key for the case, so member1 can leave without orphaning it.
+    await env.TIP_DB.prepare("INSERT INTO tip_case_keys (case_id, recipient_fingerprint, recipient_kind, wrapped_ck, eph_pub) VALUES (?, ?, 'member', 'a.b', 'c')")
+      .bind(caseId, c.kp.fingerprint).run();
     await flush();
     emails.length = 0;
     const res = await call('POST', `/members/${m.id}/activate`,
@@ -485,6 +495,76 @@ describe('activation and deactivation', () => {
   });
 });
 
+describe('final review fixes', () => {
+  const activateBy = (id: string, token: string, keys: unknown[] = []) => call('POST', `/members/${id}/activate`, { keys }, token);
+  const keyRow = (caseId: string, fp: string) => env.TIP_DB.prepare(
+    "INSERT INTO tip_case_keys (case_id, recipient_fingerprint, recipient_kind, wrapped_ck, eph_pub) VALUES (?, ?, 'member', 'a.b', 'c')",
+  ).bind(caseId, fp).run();
+
+  it('I1: the member who issued an invite cannot activate the key it produced; another member can', async () => {
+    const c = await chair();
+    const b = await enrol(await invite('memberb'), 'memberb'); // operator (bootstrap) invite: issued_by NULL
+    expect((await activateBy(b.id, c.token)).status).toBe(200);
+    const res = await call('POST', '/invites', { role: 'ethics', displayRole: 'Ethics Committee Member', username: 'ghost' }, c.token);
+    expect(res.status).toBe(200);
+    const ghost = await enrol((await res.json<{ inviteUrl: string }>()).inviteUrl.split('#')[1], 'ghost');
+    expect(await env.TIP_DB.prepare('SELECT issued_by FROM tip_invites WHERE username = ?').bind('ghost').first('issued_by')).toBe(c.id);
+    expect(await env.TIP_DB.prepare('SELECT invited_by FROM tip_members WHERE id = ?').bind(ghost.id).first('invited_by')).toBe(c.id);
+    const refused = await activateBy(ghost.id, c.token);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: 'issuer-cannot-activate' });
+    expect(await statusOf(ghost.id)).toBe('pending');
+    expect((await activateBy(ghost.id, await tokenOf('memberb'))).status).toBe(200);
+    expect(await statusOf(ghost.id)).toBe('active');
+  });
+
+  it('I2: deactivation that would leave a case with no unblocked active key holder is refused', async () => {
+    const c = await chair();
+    const b = await enrol(await invite('memberb'), 'memberb');
+    const d = await enrol(await invite('memberd'), 'memberd');
+    expect((await activateBy(b.id, c.token)).status).toBe(200);
+    expect((await activateBy(d.id, c.token)).status).toBe(200);
+    const caseId = await addCase();
+    for (const m of [c, b, d]) await keyRow(caseId, m.kp.fingerprint);
+    const bt = await tokenOf('memberb');
+    const dt = await tokenOf('memberd');
+    // The Chair and B block D from the case: D's key row for it goes.
+    expect((await call('POST', `/cases/${caseId}/block`, { memberId: d.id }, c.token)).status).toBe(200);
+    expect(await (await call('POST', `/cases/${caseId}/block`, { memberId: d.id }, bt)).json()).toEqual({ effective: true });
+    // B can go: the Chair still holds an unblocked key for the case.
+    expect((await call('POST', `/members/${b.id}/deactivate`, {}, c.token)).status).toBe(200);
+    // The Chair cannot: D is active but blocked, so nobody could open the case.
+    const res = await call('POST', `/members/${c.id}/deactivate`, {}, dt);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'would-orphan-case' });
+    expect(await statusOf(c.id)).toBe('active');
+    // A disposed case needs no key holder.
+    await env.TIP_DB.prepare('UPDATE tip_cases SET disposed_at = ? WHERE id = ?').bind(new Date().toISOString(), caseId).run();
+    expect((await call('POST', `/members/${c.id}/deactivate`, {}, dt)).status).toBe(200);
+  });
+
+  it('I5: retiring a key revokes its live grants; GET /cases/:id lists grants of active members only', async () => {
+    const c = await chair();
+    const a = await enrol(await invite('auditor', { role: 'audit' }), 'auditor');
+    expect((await activateBy(a.id, c.token)).status).toBe(200);
+    const caseId = await addCase();
+    await keyRow(caseId, c.kp.fingerprint);
+    const grant = await call('POST', `/cases/${caseId}/grants`,
+      { memberId: a.id, wrapped: await wrapContentKey(await newContentKey(), caseId, a.kp) }, c.token);
+    expect(grant.status).toBe(200);
+    expect((await call('POST', `/members/${a.id}/deactivate`, {}, c.token)).status).toBe(200);
+    const g = await env.TIP_DB.prepare('SELECT revoked_by, revoked_at FROM tip_grants WHERE case_id = ? AND member_id = ?')
+      .bind(caseId, a.id).first<{ revoked_by: string | null; revoked_at: string | null }>();
+    expect(g!.revoked_by).toBe(c.id);
+    expect(g!.revoked_at).toEqual(expect.any(String));
+    // A live grant row left on an inactive member (older data) is not listed either.
+    await env.TIP_DB.prepare('INSERT INTO tip_grants (case_id, member_id, granted_by, granted_at) VALUES (?, ?, ?, ?)')
+      .bind(caseId, a.id, c.id, new Date().toISOString()).run();
+    const view = await (await call('GET', `/cases/${caseId}`, undefined, c.token)).json<{ grants: unknown[] }>();
+    expect(view.grants).toEqual([]);
+  });
+});
+
 describe('ceremony scripts', () => {
   it('bootstrap prints a one-time Chair invite and the matching SQL', async () => {
     const now = new Date('2026-12-01T00:00:00.000Z');
@@ -499,6 +579,17 @@ describe('ceremony scripts', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-12-02T00:00:00.000Z'));
     expect((await enrol(out.token, 'chair')).status).toBe('active');
+  });
+
+  it('bootstrap --member prints a plain invite with no issuer that the Chair may activate', async () => {
+    const out = await bootstrapInvite('Second', 'https://isatucmpc.coop', new Date(), { member: true });
+    expect(out.sql).toContain("'ethics', 'Ethics Committee Member', 'second', 0, '");
+    await env.TIP_DB.prepare(out.sql).run();
+    const c = await chair();
+    const m = await enrol(out.token, 'second');
+    expect(m.status).toBe('pending');
+    expect(await env.TIP_DB.prepare('SELECT invited_by FROM tip_members WHERE id = ?').bind(m.id).first('invited_by')).toBeNull();
+    expect((await call('POST', `/members/${m.id}/activate`, { keys: [] }, c.token)).status).toBe(200);
   });
 
   it('vault key prints a public key whose fingerprint matches and a private key that unwraps', async () => {

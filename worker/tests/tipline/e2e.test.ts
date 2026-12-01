@@ -115,10 +115,13 @@ describe('ethics tip line end to end', () => {
     await enrol(bootstrap, 'chair');
     const chair = await signIn('chair');
 
-    // 2. Before any report: with only the Chair active, recipients exist. The Chair invites member B.
-    const invB = await json<{ inviteUrl: string }>(await call('POST', '/invites',
-      { role: 'ethics', displayRole: 'Ethics Committee Member', username: 'memberb' }, chair.token));
-    const kpB = await enrol(invB.inviteUrl.split('#')[1], 'memberb');
+    // 2. Before any report: with only the Chair active, recipients exist. Member B enrols with the second bootstrap
+    //    invite (issued by the operator, so the Chair may activate it: two-person rule).
+    const bootstrapB = `tok-${crypto.randomUUID()}`;
+    await env.TIP_DB.prepare(`INSERT INTO tip_invites (id, token_hash, role, display_role, username, activate_on_enroll, expires_at)
+      VALUES (?, ?, 'ethics', 'Ethics Committee Member', 'memberb', 0, ?)`)
+      .bind(crypto.randomUUID(), await hex(bootstrapB), new Date(Date.now() + 86_400_000).toISOString()).run();
+    const kpB = await enrol(bootstrapB, 'memberb');
 
     // 3. The Chair activates B. No cases exist yet, so the re-seal list is empty.
     const members = await json<{ members: { id: string; fingerprint: string; status: string }[] }>(await call('GET', '/members', undefined, chair.token));
@@ -190,7 +193,8 @@ describe('ethics tip line end to end', () => {
     const kpAudit = await enrol(invAudit.inviteUrl.split('#')[1], 'auditor');
     const roster = await json<{ members: { id: string; fingerprint: string; pub: string }[] }>(await call('GET', '/members', undefined, a.token));
     const auditRow = roster.members.find(m => m.fingerprint === kpAudit.fingerprint)!;
-    await json(await call('POST', `/members/${auditRow.id}/activate`, { keys: [] }, a.token));
+    // The Chair issued the invite, so member B activates it (two-person rule).
+    await json(await call('POST', `/members/${auditRow.id}/activate`, { keys: [] }, b.token));
     const audit = await signIn('auditor');
     // No grant yet: the audit member sees nothing and cannot open the case.
     expect((await json<{ cases: unknown[] }>(await call('GET', '/cases', undefined, audit.token))).cases).toHaveLength(0);

@@ -159,7 +159,8 @@ export async function getCase(c: MC) {
     db.prepare(`SELECT b.member_id, b.blocked_by_1, b.blocked_by_2, ${blockedSql('b.case_id', 'b.member_id')} AS effective
       FROM tip_blocks b WHERE b.case_id = ? ORDER BY b.created_at, b.member_id`).bind(id)
       .all<{ member_id: string; blocked_by_1: string | null; blocked_by_2: string | null; effective: number }>(),
-    db.prepare('SELECT member_id, granted_by, granted_at FROM tip_grants WHERE case_id = ? AND revoked_at IS NULL ORDER BY granted_at')
+    db.prepare(`SELECT g.member_id, g.granted_by, g.granted_at FROM tip_grants g JOIN tip_members m ON m.id = g.member_id
+      WHERE g.case_id = ? AND g.revoked_at IS NULL AND m.status = 'active' ORDER BY g.granted_at`)
       .bind(id).all<{ member_id: string; granted_by: string; granted_at: string }>(),
   ]);
   c.header('Cache-Control', 'no-store');

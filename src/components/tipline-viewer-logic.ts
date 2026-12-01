@@ -96,6 +96,8 @@ const ERRORS: Record<string, string> = {
   'username-taken': 'That username is already in use.',
   'key-in-use': 'This key is already in use. Generate a new key and try again.',
   'not-self': 'A member cannot do this for their own key.',
+  'issuer-cannot-activate': 'The member who issued this invite cannot activate its key. Another Ethics Committee member must confirm it.',
+  'would-orphan-case': 'Deactivating this key would leave a case that no active, unblocked Ethics Committee key can open. Activate the new members first.',
 };
 
 /** A failed action: an expired or refused session (401) locks the viewer; anything else is shown. */

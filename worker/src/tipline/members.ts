@@ -15,11 +15,11 @@ type MemberRow = {
   id: string; username: string; display_name: string; display_role: string; role: 'ethics' | 'audit'; status: string;
   fingerprint: string | null; pub_key: string | null; wrapped_priv: string | null; priv_salt: string | null;
   password_hash: string | null; password_salt: string | null; activated_by: string | null; activated_at: string | null;
-  deactivated_at: string | null; replaces_member_id: string | null;
+  deactivated_at: string | null; replaces_member_id: string | null; invited_by: string | null;
 };
 type InviteRow = {
   id: string; role: 'ethics' | 'audit'; display_role: string | null; username: string; replaces_member_id: string | null;
-  activate_on_enroll: number;
+  activate_on_enroll: number; issued_by: string | null;
 };
 
 const INVITE_TTL_MS = 7 * 24 * 3600_000;
@@ -107,10 +107,11 @@ export async function enroll(c: C) {
   const db = e.TIP_DB;
   const statements = [
     db.prepare(`INSERT INTO tip_members (id, username, display_name, display_role, alert_email, role, password_hash, password_salt,
-      pub_key, fingerprint, wrapped_priv, priv_salt, status, activated_at, replaces_member_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      pub_key, fingerprint, wrapped_priv, priv_salt, status, activated_at, replaces_member_id, invited_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .bind(id, invite.username, body.displayName.trim(), displayRole, body.alertEmail ?? null, invite.role, pw.hash, pw.salt,
         body.pub, fingerprint, `${body.wrappedPriv.iv}.${body.wrappedPriv.ct}`, body.wrappedPriv.salt, status, activate ? now : null,
-        invite.replaces_member_id),
+        invite.replaces_member_id, invite.issued_by),
     event(db, 'enroll', id, `${id} ${fingerprint}`, now),
   ];
   if (activate) statements.push(event(db, 'activate', null, `${id} ${fingerprint} bootstrap`, now));
@@ -177,9 +178,9 @@ export async function createInvite(c: MC) {
   const token = randomB64(32);
   const now = new Date();
   await db.batch([
-    db.prepare(`INSERT INTO tip_invites (id, token_hash, role, display_role, username, replaces_member_id, activate_on_enroll, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, 0, ?)`).bind(crypto.randomUUID(), await sha256Hex(token), b.role, b.displayRole.trim(), username,
-      replaces ?? null, new Date(now.getTime() + INVITE_TTL_MS).toISOString()),
+    db.prepare(`INSERT INTO tip_invites (id, token_hash, role, display_role, username, replaces_member_id, activate_on_enroll, issued_by,
+      expires_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`).bind(crypto.randomUUID(), await sha256Hex(token), b.role, b.displayRole.trim(), username,
+      replaces ?? null, c.var.member.id, new Date(now.getTime() + INVITE_TTL_MS).toISOString()),
     event(db, 'invite', c.var.member.id, `${b.role} ${username}`, now.toISOString()),
   ]);
   return c.json({ inviteUrl: `${c.env.SITE_URL.replace(/\/+$/, '')}/ethics/enroll/#${token}` });
@@ -213,7 +214,8 @@ function parseKeys(b: unknown): KeyIn[] | null {
   return b.keys as KeyIn[];
 }
 
-/** POST /members/:id/activate (active Ethics, not self, not one's own replacement). An Ethics target must
+/** POST /members/:id/activate (active Ethics, not self, not one's own replacement, not a key from an invite the
+ *  same person issued: two-person rule, so one member can never add a key alone). An Ethics target must
  *  arrive with its content key re-sealed for every case that is not disposed; an Audit target takes none.
  *  A re-enrolment target retires the key it replaces in the same batch. */
 export async function activate(c: MC) {
@@ -224,6 +226,9 @@ export async function activate(c: MC) {
   if (targetId === actor.id || (target && target.username.toLowerCase() === actor.username.toLowerCase())) {
     return c.json({ error: 'not-self' }, 403);
   }
+  // The issuer is compared as a person (username), so a re-enrolled issuer is still refused.
+  const issuer = target?.invited_by ? await getMember(db, target.invited_by) : null;
+  if (issuer && issuer.username.toLowerCase() === actor.username.toLowerCase()) return c.json({ error: 'issuer-cannot-activate' }, 403);
   const keys = parseKeys(await readJson(c));
   if (!keys) return c.json({ error: 'invalid-body' }, 400);
   if (!target) return c.json({ error: 'not-found' }, 404);
@@ -316,19 +321,29 @@ export async function activate(c: MC) {
   return c.json({ status: 'active' });
 }
 
-/** After a conditional UPDATE to inactive at `now`: drop the member's content keys and log it, only if it happened. */
+/** After a conditional UPDATE to inactive at `now`: drop the member's content keys, revoke its live grants and log it,
+ *  only if it happened. */
 function retireStatements(db: D1Database, m: MemberRow, actorId: string, now: string) {
   const happened = "EXISTS (SELECT 1 FROM tip_members WHERE id = ? AND status = 'inactive' AND deactivated_at = ?)";
   return [
     db.prepare(`DELETE FROM tip_case_keys WHERE recipient_kind = 'member' AND recipient_fingerprint = ? AND ${happened}`)
       .bind(m.fingerprint, m.id, now),
+    db.prepare(`UPDATE tip_grants SET revoked_by = ?, revoked_at = ? WHERE member_id = ? AND revoked_at IS NULL AND ${happened}`)
+      .bind(actorId, now, m.id, m.id, now),
     db.prepare(`INSERT INTO tip_events (case_id, member_id, kind, at, detail) SELECT NULL, ?, 'deactivate', ?, ? WHERE ${happened}`)
       .bind(actorId, now, `${m.id} ${m.fingerprint}`, m.id, now),
   ];
 }
 
+/** SQL: some case that is not disposed has no active Ethics member other than `leaving` who holds its key and is
+ *  not blocked from it. */
+const orphaned = (leaving: string) => `EXISTS (SELECT 1 FROM tip_cases tc WHERE tc.disposed_at IS NULL AND NOT EXISTS (
+  SELECT 1 FROM tip_members o JOIN tip_case_keys k ON k.case_id = tc.id AND k.recipient_kind = 'member' AND k.recipient_fingerprint = o.fingerprint
+  WHERE o.role = 'ethics' AND o.status = 'active' AND o.id <> ${leaving} AND NOT ${blockedSql('tc.id', 'o.id')}))`;
+
 /** POST /members/:id/deactivate (active Ethics): the key loses every content key it held. Guards run inside
- *  the UPDATE, so concurrent deactivations can never leave no active Ethics key. */
+ *  the UPDATE, so concurrent deactivations can never leave no active Ethics key, nor a case that is not disposed
+ *  without an active Ethics member who holds its key and is not blocked from it (409 would-orphan-case). */
 export async function deactivate(c: MC) {
   const db = c.env.TIP_DB!;
   const actorId = c.var.member.id;
@@ -339,7 +354,8 @@ export async function deactivate(c: MC) {
   const [updated] = await db.batch([
     db.prepare(`UPDATE tip_members SET status = 'inactive', deactivated_at = ? WHERE id = ? AND status <> 'inactive'
       AND (role <> 'ethics' OR status <> 'active'
-        OR EXISTS (SELECT 1 FROM tip_members o WHERE o.role = 'ethics' AND o.status = 'active' AND o.id <> tip_members.id))
+        OR (EXISTS (SELECT 1 FROM tip_members o WHERE o.role = 'ethics' AND o.status = 'active' AND o.id <> tip_members.id)
+          AND NOT ${orphaned('tip_members.id')}))
       AND EXISTS (SELECT 1 FROM tip_members a WHERE a.id = ? AND a.status = 'active' AND a.role = 'ethics')`)
       .bind(now, target.id, actorId),
     ...retireStatements(db, target, actorId, now),
@@ -348,8 +364,10 @@ export async function deactivate(c: MC) {
     const actor = await getMember(db, actorId);
     if (actor?.status !== 'active' || actor.role !== 'ethics') return c.json({ error: 'forbidden' }, 403);
     const now2 = await getMember(db, target.id);
+    if (now2?.status === 'inactive') return c.json({ error: 'already-inactive' }, 409);
     // Without an active Ethics key only the vault ceremony could recover the cases.
-    return c.json({ error: now2?.status === 'inactive' ? 'already-inactive' : 'last-key-holder' }, 409);
+    const others = await db.prepare("SELECT 1 FROM tip_members WHERE role = 'ethics' AND status = 'active' AND id <> ?").bind(target.id).first();
+    return c.json({ error: others ? 'would-orphan-case' : 'last-key-holder' }, 409);
   }
   const actor = await getMember(db, actorId);
   await inBackground(c, alertKeyChange(c.env as Env, 'deactivated', { role: target.display_role, fingerprint: target.fingerprint ?? 'none' }, label(actor!)));

@@ -23,7 +23,8 @@ describe('tipline schema', () => {
     expect(await cols('tip_case_keys')).toEqual(['case_id', 'recipient_fingerprint', 'recipient_kind', 'wrapped_ck', 'eph_pub']);
     expect(await cols('tip_reporter_keys')).toEqual(['case_id', 'wrapped_priv', 'wrap_salt', 'auth_salt', 'auth_hash']);
     expect(await cols('tip_followup_guards')).toEqual(['key_hash', 'failed_attempts', 'locked_until', 'updated_at']);
-    expect(await cols('tip_invites')).toEqual(['id', 'token_hash', 'role', 'display_role', 'username', 'replaces_member_id', 'activate_on_enroll', 'expires_at', 'used_at']);
+    expect(await cols('tip_invites')).toEqual(['id', 'token_hash', 'role', 'display_role', 'username', 'replaces_member_id', 'activate_on_enroll', 'issued_by', 'expires_at', 'used_at']);
+    expect(await cols('tip_members')).toContain('invited_by');
     expect(await cols('tip_upload_tokens')).toEqual(['token_hash', 'case_id', 'message_id', 'slot', 'expires_at', 'used_at']);
     expect(await cols('tip_counters')).toEqual(['year', 'last_no']);
     const members = (await db().prepare('PRAGMA table_info(tip_members)').all<{ name: string; notnull: number }>()).results;

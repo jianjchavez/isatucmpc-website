@@ -103,7 +103,8 @@ CREATE TABLE tip_members (
   activated_by TEXT,
   activated_at TEXT,
   deactivated_at TEXT,
-  replaces_member_id TEXT                    -- re-enrolment: the row this key retires on activation
+  replaces_member_id TEXT,                   -- re-enrolment: the row this key retires on activation
+  invited_by TEXT                            -- tip_invites.issued_by; that person never activates this key (two-person rule)
 );
 CREATE UNIQUE INDEX tip_members_username_active ON tip_members (lower(username)) WHERE status = 'active';
 CREATE UNIQUE INDEX tip_members_username_pending ON tip_members (lower(username)) WHERE status IN ('invited', 'pending');
@@ -165,6 +166,7 @@ CREATE TABLE tip_invites (
   username TEXT NOT NULL,                    -- lowercased; enrolment must use exactly this username
   replaces_member_id TEXT,                   -- re-enrolment of this member (same role, same username)
   activate_on_enroll INTEGER NOT NULL DEFAULT 0,
+  issued_by TEXT,                            -- member id; NULL only for the bootstrap invites (tipline-bootstrap.mjs)
   expires_at TEXT NOT NULL,
   used_at TEXT
 );
