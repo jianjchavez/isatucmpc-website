@@ -7,9 +7,6 @@ export const TIPLINE_LIVE = false;
 
 export const TIPLINE_API = 'https://isatucmpc-forms.jianjchavez.workers.dev/api/tipline';
 
-/** GET /recipients marks the vault key only by this role label (worker/src/tipline/intake.ts VAULT_ROLE). */
-export const VAULT_ROLE = 'Vault (sealed envelope)';
-
 /** Annex B: what the report is about. */
 export const CATEGORIES = [
   { slug: 'fraud-theft', label: 'Fraud or theft' },

@@ -50,10 +50,51 @@ describe('page sources', () => {
     expect(follow).toContain('{TIPLINE_LIVE ? <TiplineFollowUp /> : (');
   });
   it('never stores the phrase or code in browser storage or the URL', () => {
-    for (const f of ['src/components/TiplineReportForm.astro', 'src/components/TiplineFollowUp.astro']) {
+    for (const f of ['src/components/TiplineReportForm.astro', 'src/components/TiplineFollowUp.astro', 'src/components/tipline-client.ts']) {
       const src = readFileSync(f, 'utf8');
       expect(src, f).not.toMatch(/localStorage|sessionStorage|history\.(push|replace)State|location\.(hash|search)\s*=/);
     }
+  });
+  const comps = ['src/components/TiplineReportForm.astro', 'src/components/TiplineFollowUp.astro'].map(f => [f, readFileSync(f, 'utf8')] as const);
+  it('each tip line form has method="dialog" and a disabled submit in the markup (no native submit fallback)', () => {
+    let forms = 0;
+    for (const [f, src] of comps) {
+      const markup = src.slice(0, src.indexOf('<script>'));
+      for (const m of markup.matchAll(/<form\b[^>]*>([\s\S]*?)<\/form>/g)) {
+        forms++;
+        expect(m[0], f).toMatch(/^<form\b[^>]*\bmethod="dialog"/);
+        const submit = m[1].match(/<Button\b[^>]*type="submit"[^>]*>/);
+        expect(submit?.[0], f).toMatch(/\bdisabled\b/);
+      }
+    }
+    expect(forms).toBe(3);
+  });
+  it('the scripts enable the submit buttons once attached', () => {
+    for (const [f, src] of comps) expect(src.slice(src.indexOf('<script>')), f).toMatch(/\.disabled = false/);
+  });
+  it('the report form seals to recipients by their kind and never re-sends after recipients-stale', () => {
+    const src = comps[0][1];
+    expect(src).toContain('r.kind');
+    expect(src).not.toContain('VAULT_ROLE');
+    expect(src).not.toContain('waitForTurnstile');
+    expect(src.match(/await send\(/g)).toHaveLength(1);
+  });
+  it('the phrase input is masked text, not a password field, with a show toggle', () => {
+    const src = comps[1][1];
+    const input = src.match(/<input id="tf-phrase"[^>]*>/)![0];
+    expect(input).toContain('type="text"');
+    expect(input).toContain('autocomplete="off"');
+    expect(input).toContain('autocapitalize="off"');
+    expect(input).toContain('spellcheck="false"');
+    expect(src).toContain('-webkit-text-security: disc');
+    expect(src).toContain('id="tf-phrase-show"');
+  });
+  it('the done screen clears the code and phrase on pagehide', () => {
+    expect(comps[0][1]).toMatch(/addEventListener\('pagehide'[\s\S]{0,200}tl-code[\s\S]{0,120}tl-phrase/);
+  });
+  it('the notice names the Audit Committee route and the disposal wording', () => {
+    expect(report).toContain('Only the Ethics Committee can read it. When money matters are involved, the Ethics Committee may share a case with the Audit Committee.');
+    expect(report).toContain('Case records are due for disposal five years after the case closes.');
   });
   it('the follow-up page is noindex; the report page is findable', () => {
     expect(follow).toContain('noIndex={true}');

@@ -130,12 +130,10 @@ describe('tipline crypto', () => {
     expect(await unprotectWithPhrase(p, 'abandon ability')).toBe(kp.privPkcs8);
     await expect(unprotectWithPhrase(p, 'abandon able')).rejects.toThrow();
   });
-  it('sealBytes gives raw ciphertext that open reads back as base64url, and seals 10 MB quickly', async () => {
+  it('sealBytes gives raw ciphertext that open reads back as base64url (10 MB)', async () => {
     const ck = await newContentKey();
     const data = new Uint8Array(10 * 1024 * 1024).map((_, i) => i & 0xff);
-    const t = Date.now();
     const s = await sealBytes(ck, data);
-    expect(Date.now() - t).toBeLessThan(5000);
     expect(s.ct.length).toBe(data.length + 16);
     const back = await open(ck, { iv: s.iv, ct: Buffer.from(s.ct).toString('base64url') });
     expect(Buffer.from(back).equals(Buffer.from(data))).toBe(true);

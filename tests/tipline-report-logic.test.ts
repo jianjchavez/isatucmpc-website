@@ -2,9 +2,10 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import {
-  buildReportJson, fileTypeOk, followUpError, phraseFileText, statusLabel, validateReport, type ReportFields,
+  buildReportJson, fileTypeOk, followUpError, MAX_REPORT_BYTES, phraseFileText, reportOutcome, STALE_MESSAGE, statusLabel,
+  validateReply, validateReport, type ReportFields,
 } from '~/components/tipline-report-logic';
-import { CATEGORIES, RELATIONSHIPS, VAULT_ROLE } from '~/data/tipline';
+import { CATEGORIES, RELATIONSHIPS } from '~/data/tipline';
 
 const bytes = (...b: number[]) => new Uint8Array([...b, 0, 0, 0, 0]);
 const MB = 1024 * 1024;
@@ -38,8 +39,12 @@ describe('validateReport', () => {
     expect(validateReport(fields({ category: 'gossip' }), [])).toMatch(/category/i);
     expect(validateReport(fields({ relationship: '' }), [])).toMatch(/relationship/i);
   });
-  it('refuses a report too long to seal', () => {
-    expect(validateReport(fields({ what: 'x'.repeat(200_001) }), [])).toMatch(/too long/i);
+  it('measures the UTF-8 bytes of the built report JSON, so the sealed report stays under the Worker cap', () => {
+    // 256 KB of ciphertext as base64url is the Worker's MAX_REPORT_CT; GCM adds 16 bytes.
+    expect(Math.ceil(((MAX_REPORT_BYTES + 16) * 4) / 3)).toBeLessThanOrEqual(Math.ceil((256 * 1024 * 4) / 3));
+    expect(validateReport(fields({ what: 'x'.repeat(140_000) }), [])).toBeNull();
+    expect(validateReport(fields({ what: 'ñ'.repeat(140_000) }), [])).toMatch(/too long/i); // 2 bytes each
+    expect(validateReport(fields({ what: '"'.repeat(140_000) }), [])).toMatch(/too long/i); // JSON escaping counts
   });
 });
 
@@ -50,6 +55,29 @@ describe('buildReportJson', () => {
       v: 1, what: 'missing cash', who: '', whenWhere: '', howKnow: '', evidence: '', othersKnow: '', reportedBefore: '',
       category: 'fraud-theft', relationship: 'member', name: 'J', contact: '', files: ['jpg', 'pdf'],
     });
+  });
+});
+
+describe('validateReply', () => {
+  it('requires text, caps its UTF-8 size and the files', () => {
+    expect(validateReply('More details.', [])).toBeNull();
+    expect(validateReply('  ', [])).toMatch(/write/i);
+    expect(validateReply('é'.repeat(MAX_REPORT_BYTES / 2 + 1), [])).toMatch(/too long/i);
+    expect(validateReply('ok', Array(6).fill(1))).toMatch(/5 files/);
+    expect(validateReply('ok', [10 * MB])).toMatch(/10 MB/);
+  });
+});
+
+describe('reportOutcome', () => {
+  it('recipients-stale stops with the check-the-list message (never reseals on its own)', () => {
+    expect(reportOutcome(400, 'recipients-stale')).toEqual({ stale: true, message: STALE_MESSAGE });
+    expect(STALE_MESSAGE).toBe('The list of keys changed. Please check it against the list posted at the Coop Building and send again.');
+  });
+  it('maps other failures to plain messages and success to null', () => {
+    expect(reportOutcome(201)).toBeNull();
+    expect(reportOutcome(400, 'turnstile-failed')).toEqual({ stale: false, message: 'The security check failed. Please try again.' });
+    expect(reportOutcome(429)!.message).toMatch(/too many requests/i);
+    expect(reportOutcome(503, 'not-configured')!.message).toMatch(/drop box/i);
   });
 });
 
@@ -80,8 +108,5 @@ describe('lists', () => {
     expect(RELATIONSHIPS).toEqual(worker.RELATIONSHIPS);
     // Both files are read as text too, so the test fails if either copy is edited alone.
     expect(readFileSync('worker/src/tipline/lists.ts', 'utf8')).toContain("slug: 'prefer-not-to-say'");
-  });
-  it('VAULT_ROLE matches the label the Worker gives the vault recipient', () => {
-    expect(readFileSync('worker/src/tipline/intake.ts', 'utf8')).toContain(`export const VAULT_ROLE = '${VAULT_ROLE}';`);
   });
 });

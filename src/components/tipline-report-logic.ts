@@ -4,9 +4,10 @@ import { CATEGORIES, RELATIONSHIPS } from '~/data/tipline';
 export const MAX_FILES = 5;
 /** Ciphertext cap for all files of one report or reply (the Worker refuses more). */
 export const MAX_FILES_BYTES = 10 * 1024 * 1024;
-const GCM_TAG = 16; // each sealed file grows by the AES-GCM tag
-/** Keeps the sealed report JSON well under the Worker's 256 KB ciphertext cap. */
-const MAX_TEXT = 200_000;
+const GCM_TAG = 16; // each sealed value grows by the AES-GCM tag
+/** UTF-8 bytes of a report JSON or reply: sealed (+16-byte tag) it stays within the Worker's 256 KB ciphertext cap. */
+export const MAX_REPORT_BYTES = 256 * 1024 - GCM_TAG;
+const utf8 = (s: string) => new TextEncoder().encode(s).length;
 
 export interface ReportFields {
   what: string; who: string; whenWhere: string; howKnow: string; evidence: string; othersKnow: string;
@@ -31,10 +32,34 @@ export function validateReport(f: ReportFields, fileSizes: number[]): string | n
   if (!f.what.trim()) return 'Please describe what happened.';
   if (!CATEGORIES.some(c => c.slug === f.category)) return 'Please choose a category.';
   if (!RELATIONSHIPS.some(r => r.slug === f.relationship)) return 'Please choose your relationship to the cooperative.';
-  if (TEXT_KEYS.reduce((n, k) => n + f[k].length, 0) > MAX_TEXT) return 'The report is too long. Please shorten it or attach a file.';
+  // 'jpg' and 'pdf' have the same length, so the placeholder kinds give the exact size of the sealed JSON.
+  if (utf8(buildReportJson(f, fileSizes.map(() => 'jpg'))) > MAX_REPORT_BYTES) return 'The report is too long. Please shorten it or attach a file.';
+  return filesError(fileSizes);
+}
+
+function filesError(fileSizes: number[]): string | null {
   if (fileSizes.length > MAX_FILES) return `You can attach up to ${MAX_FILES} files.`;
   if (fileSizes.reduce((n, s) => n + s + GCM_TAG, 0) > MAX_FILES_BYTES) return 'Files can total up to 10 MB.';
   return null;
+}
+
+/** A follow-up reply: text required, same size caps as a report. */
+export function validateReply(text: string, fileSizes: number[]): string | null {
+  if (!text.trim()) return 'Please write your reply.';
+  if (utf8(text.trim()) > MAX_REPORT_BYTES) return 'The reply is too long. Please shorten it or attach a file.';
+  return filesError(fileSizes);
+}
+
+export const STALE_MESSAGE = 'The list of keys changed. Please check it against the list posted at the Coop Building and send again.';
+
+/** null on success; otherwise the message to show and whether the recipient list went stale
+ *  (the page then reloads the list and stops: the reporter checks it and sends again). */
+export function reportOutcome(status: number, error?: string): { stale: boolean; message: string } | null {
+  if (status >= 200 && status < 300) return null;
+  if (status === 400 && error === 'recipients-stale') return { stale: true, message: STALE_MESSAGE };
+  if (status === 400 && error === 'turnstile-failed') return { stale: false, message: 'The security check failed. Please try again.' };
+  if (status === 429) return { stale: false, message: 'Too many requests. Please wait a minute and try again.' };
+  return { stale: false, message: 'The report could not be sent. Please try again, or use the drop box.' };
 }
 
 /** The report as sealed: trimmed text fields, the two list choices and the kind of each attached file in slot order. */

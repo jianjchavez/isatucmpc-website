@@ -63,14 +63,14 @@ const putFile = (caseId: string, slot: number, token: string, bytes: Uint8Array<
 /** What the reporter page will do: fetch recipients, seal the report, wrap CK to everyone plus the reporter key. */
 async function buildSubmission(opts: { filesExpected?: number; dropFingerprint?: string; extraKey?: { pub: string; fingerprint: string } } = {}) {
   const res = await call('/recipients');
-  const { recipients } = await res.json<{ recipients: { fingerprint: string; pub: string; role: string }[] }>();
+  const { recipients } = await res.json<{ recipients: { fingerprint: string; pub: string; role: string; kind: 'member' | 'vault' }[] }>();
   const caseId = crypto.randomUUID();
   const ck = await newContentKey();
   const report = await seal(ck, new TextEncoder().encode(JSON.stringify({ text: MARKER })));
   const keys: Wrapped[] = [];
   for (const r of recipients) {
     if (r.fingerprint === opts.dropFingerprint) continue;
-    keys.push({ ...(await wrapContentKey(ck, caseId, r)), kind: r.fingerprint === vault.fingerprint ? 'vault' : 'member' });
+    keys.push({ ...(await wrapContentKey(ck, caseId, r)), kind: r.kind });
   }
   if (opts.extraKey) keys.push({ ...(await wrapContentKey(ck, caseId, opts.extraKey)), kind: 'member' });
   const reporter = await generateKeyPair();
@@ -147,8 +147,8 @@ describe('tipline public intake', () => {
     expect(res.status).toBe(200);
     const { recipients } = await res.json<{ recipients: { fingerprint: string; pub: string; role: string }[] }>();
     expect(recipients.map(r => r.fingerprint).sort()).toEqual([memberA.fingerprint, memberB.fingerprint, vault.fingerprint].sort());
-    expect(recipients.find(r => r.fingerprint === vault.fingerprint)).toEqual({ fingerprint: vault.fingerprint, pub: vault.pub, role: 'Vault (sealed envelope)' });
-    expect(recipients.find(r => r.fingerprint === memberA.fingerprint)).toEqual({ fingerprint: memberA.fingerprint, pub: memberA.pub, role: 'Member' });
+    expect(recipients.find(r => r.fingerprint === vault.fingerprint)).toEqual({ fingerprint: vault.fingerprint, pub: vault.pub, role: 'Vault (sealed envelope)', kind: 'vault' });
+    expect(recipients.find(r => r.fingerprint === memberA.fingerprint)).toEqual({ fingerprint: memberA.fingerprint, pub: memberA.pub, role: 'Member', kind: 'member' });
   });
 
   it('rejects without a valid Turnstile token', async () => {

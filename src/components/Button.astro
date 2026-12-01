@@ -7,10 +7,11 @@ interface Props {
   showArrow?: boolean;
   className?: string;
   type?: 'button' | 'submit';
+  disabled?: boolean;
 }
-const { href, variant = 'primary', size = 'md', showArrow = false, className = '', type = 'button' } = Astro.props;
+const { href, variant = 'primary', size = 'md', showArrow = false, className = '', type = 'button', disabled = false } = Astro.props;
 
-const base = 'inline-flex items-center gap-2 font-display font-bold tracking-wide rounded-lg transition focus-visible:ring-2 focus-visible:ring-orange focus-visible:ring-offset-2';
+const base = 'inline-flex items-center gap-2 font-display font-bold tracking-wide rounded-lg transition focus-visible:ring-2 focus-visible:ring-orange focus-visible:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed';
 const sizes = {
   sm: 'px-3 py-1.5 text-xs',
   md: 'px-5 py-3 text-sm',
@@ -24,7 +25,7 @@ const variants = {
 const classes = `${base} ${sizes[size]} ${variants[variant]} ${className}`;
 const Tag = href ? 'a' : 'button';
 ---
-<Tag class={classes} href={href} type={!href ? type : undefined}>
+<Tag class={classes} href={href} type={!href ? type : undefined} disabled={!href && disabled ? true : undefined}>
   <slot />
   {showArrow && <ArrowRight class="w-4 h-4" />}
 </Tag>

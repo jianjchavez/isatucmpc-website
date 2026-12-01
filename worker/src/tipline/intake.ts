@@ -103,7 +103,7 @@ async function currentRecipients(e: Env) {
 export async function getRecipients(c: C) {
   const list = await currentRecipients(env(c));
   if (!list) return c.json({ error: 'not-configured' }, 503);
-  return c.json({ recipients: list.map(({ fingerprint, pub, role }) => ({ fingerprint, pub, role })) });
+  return c.json({ recipients: list.map(({ fingerprint, pub, role, kind }) => ({ fingerprint, pub, role, kind })) });
 }
 
 type WrappedIn = { fingerprint: string; ephPub: string; iv: string; ct: string; kind: 'member' | 'vault' | 'reporter' };

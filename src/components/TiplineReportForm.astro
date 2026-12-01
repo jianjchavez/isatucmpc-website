@@ -17,7 +17,7 @@ const areas = [
 ];
 ---
 <div id="tl-root">
-  <form id="tl-form" class="bg-white border-t-[3px] border-orange rounded-b-lg p-6 md:p-8 space-y-5" novalidate>
+  <form id="tl-form" method="dialog" class="bg-white border-t-[3px] border-orange rounded-b-lg p-6 md:p-8 space-y-5" novalidate>
     <div>
       <h2 class="text-2xl">Your report</h2>
       <p class="mt-1 text-sm text-slate">Only "What happened" is required. Write as much or as little as you want.</p>
@@ -71,7 +71,7 @@ const areas = [
       <ul id="tl-recipients" class="mt-2 text-sm space-y-1"><li class="text-slate">Loading…</li></ul>
     </div>
     <div class="cf-turnstile" data-sitekey="0x4AAAAAADX7ERaWq-wd4wB5"></div>
-    <Button type="submit" variant="primary" size="md" showArrow>Seal and send</Button>
+    <Button type="submit" variant="primary" size="md" showArrow disabled>Seal and send</Button>
     <p id="tl-busy" class="hidden text-sm text-slate" role="status">Sealing and sending. This can take a minute; please keep this page open.</p>
     <div id="tl-error" class="hidden p-3 rounded text-sm bg-error text-white" role="alert"></div>
   </form>
@@ -99,17 +99,16 @@ const areas = [
 </div>
 
 <script>
-  import { TIPLINE_API, VAULT_ROLE } from '~/data/tipline';
+  import { TIPLINE_API } from '~/data/tipline';
   import {
     fingerprintOf, generateKeyPair, newContentKey, newPhrase, phraseAuthToken, protectWithPhrase, seal, wrapContentKey,
-    type Wrapped,
   } from '~/lib/tipline-crypto';
-  import { buildReportJson, phraseFileText, validateReport, type ReportFields } from '~/components/tipline-report-logic';
+  import { buildReportJson, phraseFileText, reportOutcome, validateReport, type ReportFields } from '~/components/tipline-report-logic';
   import {
     downloadText, postJson, prepareFiles, randomSalt, resetTurnstile, sealFiles, turnstileToken, uploadFiles,
   } from '~/components/tipline-client';
 
-  type Recipient = { fingerprint: string; pub: string; role: string };
+  type Recipient = { fingerprint: string; pub: string; role: string; kind: 'member' | 'vault' };
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const form = $<HTMLFormElement>('tl-form');
   const errorBox = $('tl-error'), busy = $('tl-busy'), list = $('tl-recipients');
@@ -127,6 +126,7 @@ const areas = [
     if (!res.ok) throw new Error('The tip line is not available right now. Please use the drop box or try again later.');
     const { recipients: list } = await res.json() as { recipients: Recipient[] };
     for (const r of list) {
+      if (r.kind !== 'member' && r.kind !== 'vault') throw new Error('The tip line is not available right now. Please use the drop box or try again later.');
       if ((await fingerprintOf(r.pub)) !== r.fingerprint) throw new Error('A key on the list does not match its fingerprint. Do not send; please use the drop box.');
     }
     return list;
@@ -153,18 +153,6 @@ const areas = [
     list.replaceChildren();
     showError(e.message);
   });
-
-  /** A new Turnstile token after a reset (the widget usually passes again on its own), or '' after 60 s. */
-  async function waitForTurnstile(old: string): Promise<string> {
-    for (let i = 0; i < 120; i++) {
-      await new Promise(r => setTimeout(r, 500));
-      const t = turnstileToken(form);
-      if (t && t !== old) return t;
-    }
-    return '';
-  }
-
-  const kindOf =(r: Recipient) => (r.role === VAULT_ROLE ? 'vault' : 'member') as Wrapped['kind'];
 
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
@@ -205,30 +193,23 @@ const areas = [
         authToken: await phraseAuthToken(phrase, authSalt),
       };
       const reporterWrap = { ...(await wrapContentKey(ck, caseId, kp)), kind: 'reporter' as const };
-      const wrapAll = async (rs: Recipient[]) => [
-        ...(await Promise.all(rs.map(async r => ({ ...(await wrapContentKey(ck, caseId, r)), kind: kindOf(r) })))),
+      const keys = [
+        ...(await Promise.all(recipients!.map(async r => ({ ...(await wrapContentKey(ck, caseId, r)), kind: r.kind })))),
         reporterWrap,
       ];
-      const send = async (rs: Recipient[], token: string) => postJson('/reports', {
-        turnstile: token, caseId, category: fields.category, relationship: fields.relationship, channel: 'online',
-        report, keys: await wrapAll(rs), reporterKey, filesExpected: files.length,
+      const send = () => postJson('/reports', {
+        turnstile, caseId, category: fields.category, relationship: fields.relationship, channel: 'online',
+        report, keys, reporterKey, filesExpected: files.length,
       });
 
-      let res = await send(recipients!, turnstile);
-      if (res.status === 400 && (await res.clone().json().catch(() => ({}))).error === 'recipients-stale') {
-        // A key holder changed since the page loaded: show the new list and seal to it, once.
-        // The Worker spent the Turnstile token on the first try, so wait for a fresh one.
-        await refreshRecipients();
-        resetTurnstile(form);
-        const fresh = await waitForTurnstile(turnstile);
-        if (!fresh) throw new Error('The list of keys changed. Please check it, complete the security check and send again.');
-        res = await send(recipients!, fresh);
-      }
-      if (res.status === 429) throw new Error('Too many requests. Please wait a minute and try again.');
-      if (!res.ok) {
-        const err = (await res.json().catch(() => ({}))).error;
-        throw new Error(err === 'turnstile-failed' ? 'The security check failed. Please try again.'
-          : 'The report could not be sent. Please try again, or use the drop box.');
+      const res = await send();
+      const failure = reportOutcome(res.status, res.ok ? undefined : (await res.clone().json().catch(() => ({}))).error);
+      if (failure) {
+        // A key holder changed since the page loaded: show the new list and stop. The reporter checks it
+        // against the list posted at the Coop Building and sends again (never resealed without them).
+        // The catch below resets Turnstile, since the Worker already spent this token.
+        if (failure.stale) await refreshRecipients().catch(() => list.replaceChildren());
+        throw new Error(failure.message);
       }
       const out = await res.json() as { code: string; caseId: string; uploads: { slot: number; token: string }[] };
       const failed = await uploadFiles(caseId, out.uploads, sealedFiles);
@@ -244,6 +225,11 @@ const areas = [
         w.classList.remove('hidden');
       }
       $('tl-save').addEventListener('click', () => downloadText(`tip-line-${out.code}.txt`, phraseFileText(out.code, phrase)));
+      // Leaving the page (or putting it in the back-forward cache) clears the code and phrase from the screen.
+      addEventListener('pagehide', () => {
+        $('tl-code').textContent = '';
+        $('tl-phrase').textContent = '';
+      });
       $('tl-done').classList.remove('hidden');
       $('tl-done').scrollIntoView({ behavior: 'smooth', block: 'start' });
     } catch (e) {
@@ -254,4 +240,7 @@ const areas = [
       busy.classList.add('hidden');
     }
   });
+
+  // Enabled only now that the handler is attached: the form works only through this script (method="dialog" never navigates).
+  submit.disabled = false;
 </script>
