@@ -1,0 +1,246 @@
+---
+// Live tip line report form (spec 4.1 steps 3-6). Rendered only when TIPLINE_LIVE is on,
+// so its sealing script never loads on the coming-soon page.
+import Button from '~/components/Button.astro';
+import { CATEGORIES, RELATIONSHIPS } from '~/data/tipline';
+
+const input = 'w-full border-2 border-rule focus:border-navy rounded-md px-3 py-2 text-sm';
+const label = 'block text-xs font-display font-bold text-navy uppercase tracking-wider mb-1';
+const help = 'mt-1 text-xs text-slate';
+const areas = [
+  { id: 'who', label: 'Who was involved?', rows: 3 },
+  { id: 'whenWhere', label: 'When and where did it happen?', rows: 2 },
+  { id: 'howKnow', label: 'How do you know about it?', rows: 2 },
+  { id: 'evidence', label: 'Is there evidence, and where is it?', rows: 2 },
+  { id: 'othersKnow', label: 'Who else knows about it?', rows: 2 },
+  { id: 'reportedBefore', label: 'Have you reported this before? To whom?', rows: 2 },
+];
+---
+<div id="tl-root">
+  <form id="tl-form" method="dialog" autocomplete="off" class="bg-white border-t-[3px] border-orange rounded-b-lg p-6 md:p-8 space-y-5" novalidate>
+    <div>
+      <h2 class="text-2xl">Your report</h2>
+      <p class="mt-1 text-sm text-slate">Only "What happened" is required. Write as much or as little as you want.</p>
+    </div>
+    <div>
+      <label for="tl-what" class={label}>What happened? (required)</label>
+      <textarea id="tl-what" name="what" rows="6" required class={input}></textarea>
+    </div>
+    {areas.map(a => (
+      <div>
+        <label for={`tl-${a.id}`} class={label}>{a.label}</label>
+        <textarea id={`tl-${a.id}`} name={a.id} rows={a.rows} class={input}></textarea>
+      </div>
+    ))}
+    <div class="grid sm:grid-cols-2 gap-5">
+      <div>
+        <label for="tl-category" class={label}>What is it about?</label>
+        <select id="tl-category" name="category" required class={input}>
+          <option value="">Choose one</option>
+          {CATEGORIES.map(c => <option value={c.slug}>{c.label}</option>)}
+        </select>
+      </div>
+      <div>
+        <label for="tl-relationship" class={label}>You are a</label>
+        <select id="tl-relationship" name="relationship" required class={input}>
+          <option value="">Choose one</option>
+          {RELATIONSHIPS.map(r => <option value={r.slug}>{r.label}</option>)}
+        </select>
+      </div>
+    </div>
+    <fieldset class="space-y-4 border-2 border-rule rounded-md p-4">
+      <legend class="px-1 text-xs font-display font-bold text-navy uppercase tracking-wider">Your name and contact (optional)</legend>
+      <p class="text-xs text-slate">Leave these blank to stay anonymous. You can still follow up with your code and phrase.</p>
+      <div>
+        <label for="tl-name" class={label}>Name</label>
+        <input id="tl-name" name="name" type="text" autocomplete="off" class={input} />
+      </div>
+      <div>
+        <label for="tl-contact" class={label}>Email or mobile number</label>
+        <input id="tl-contact" name="contact" type="text" autocomplete="off" class={input} />
+      </div>
+    </fieldset>
+    <div>
+      <label for="tl-files" class={label}>Attachments (optional)</label>
+      <input id="tl-files" name="files" type="file" multiple accept="image/jpeg,image/png,application/pdf" class="text-sm" />
+      <p class={help}>Up to 5 files: JPG, PNG or PDF, 10 MB in all. Photos are re-saved in your browser to remove hidden location and camera data. PDFs are sent as they are, so check them for names in their properties.</p>
+    </div>
+    <div class="p-4 bg-brand-bg rounded-md">
+      <div class="text-xs font-display font-bold text-navy uppercase tracking-wider">Sealed for these keys</div>
+      <p class="mt-1 text-xs text-slate">Your browser locks the report so that only these keys can open it. The same list is posted at the Coop Building. If it does not match, do not send; use the drop box instead.</p>
+      <ul id="tl-recipients" class="mt-2 text-sm space-y-1"><li class="text-slate">Loading…</li></ul>
+    </div>
+    <div class="cf-turnstile" data-sitekey="0x4AAAAAADX7ERaWq-wd4wB5"></div>
+    <Button type="submit" variant="primary" size="md" showArrow disabled>Seal and send</Button>
+    <p id="tl-busy" class="hidden text-sm text-slate" role="status">Sealing and sending. This can take a minute; please keep this page open.</p>
+    <div id="tl-error" class="hidden p-3 rounded text-sm bg-error text-white" role="alert"></div>
+  </form>
+
+  <section id="tl-done" class="hidden bg-white border-t-[3px] border-orange rounded-b-lg p-6 md:p-8 space-y-4" aria-live="polite">
+    <h2 class="text-2xl">Your report was sent</h2>
+    <p class="text-sm">Write down both lines below now. You need them to check the status and read replies from the Ethics Committee.</p>
+    <dl class="grid gap-3">
+      <div>
+        <dt class={label}>Reference code</dt>
+        <dd id="tl-code" class="font-display font-bold text-2xl tracking-wider text-navy"></dd>
+      </div>
+      <div>
+        <dt class={label}>Secret phrase</dt>
+        <dd id="tl-phrase" class="font-display font-bold text-xl text-navy"></dd>
+      </div>
+    </dl>
+    <p class="p-3 rounded bg-brand-bg text-sm"><strong>We cannot recover them.</strong> They are shown only once and are not stored anywhere we can read. Without both, you cannot follow up on this report.</p>
+    <p id="tl-file-warning" class="hidden p-3 rounded text-sm bg-error text-white" role="alert"></p>
+    <div class="flex flex-wrap gap-3">
+      <button id="tl-save" type="button" class="px-4 py-2 rounded-md border-2 border-navy text-navy font-display font-bold text-sm">Save as text</button>
+      <a href="/ethics-tipline/follow-up/" class="px-4 py-2 text-link font-semibold text-sm">Go to follow-up</a>
+    </div>
+  </section>
+</div>
+
+<script>
+  import { TIPLINE_API } from '~/data/tipline';
+  import {
+    fingerprintOf, generateKeyPair, newContentKey, newPhrase, phraseAuthToken, protectWithPhrase, seal, wrapContentKey,
+  } from '~/lib/tipline-crypto';
+  import { buildReportJson, phraseFileText, reportOutcome, validateReport, type ReportFields } from '~/components/tipline-report-logic';
+  import {
+    downloadText, postJson, prepareFiles, randomSalt, resetTurnstile, sealFiles, turnstileToken, uploadFiles,
+  } from '~/components/tipline-client';
+
+  type Recipient = { fingerprint: string; pub: string; role: string; kind: 'member' | 'vault' };
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+  const form = $<HTMLFormElement>('tl-form');
+  const errorBox = $('tl-error'), busy = $('tl-busy'), list = $('tl-recipients');
+  const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  let recipients: Recipient[] | null = null;
+
+  function showError(msg: string) {
+    errorBox.textContent = msg;
+    errorBox.classList.remove('hidden');
+  }
+
+  /** Fetches the recipient list and checks every fingerprint against its key before showing it. */
+  async function loadRecipients(): Promise<Recipient[]> {
+    const res = await fetch(`${TIPLINE_API}/recipients`);
+    if (!res.ok) throw new Error('The tip line is not available right now. Please use the drop box or try again later.');
+    const { recipients: list } = await res.json() as { recipients: Recipient[] };
+    for (const r of list) {
+      if (r.kind !== 'member' && r.kind !== 'vault') throw new Error('The tip line is not available right now. Please use the drop box or try again later.');
+      if ((await fingerprintOf(r.pub)) !== r.fingerprint) throw new Error('A key on the list does not match its fingerprint. Do not send; please use the drop box.');
+    }
+    return list;
+  }
+
+  function showRecipients(rs: Recipient[]) {
+    list.replaceChildren(...rs.map(r => {
+      const li = document.createElement('li');
+      li.textContent = `${r.role} — `;
+      const fp = document.createElement('span');
+      fp.className = 'font-mono font-semibold';
+      fp.textContent = r.fingerprint;
+      li.append(fp);
+      return li;
+    }));
+  }
+
+  async function refreshRecipients() {
+    recipients = await loadRecipients();
+    showRecipients(recipients);
+  }
+
+  refreshRecipients().catch((e: Error) => {
+    list.replaceChildren();
+    showError(e.message);
+  });
+
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    errorBox.classList.add('hidden');
+    const data = new FormData(form);
+    const text = (k: string) => String(data.get(k) ?? '');
+    const fields: ReportFields = {
+      what: text('what'), who: text('who'), whenWhere: text('whenWhere'), howKnow: text('howKnow'), evidence: text('evidence'),
+      othersKnow: text('othersKnow'), reportedBefore: text('reportedBefore'), category: text('category'),
+      relationship: text('relationship'), name: text('name'), contact: text('contact'),
+    };
+    const picked = Array.from($<HTMLInputElement>('tl-files').files ?? []);
+    const early = validateReport(fields, picked.map(f => f.size));
+    if (early) return showError(early);
+    const turnstile = turnstileToken(form);
+    if (!turnstile) return showError('Please complete the security check.');
+
+    submit.disabled = true;
+    busy.classList.remove('hidden');
+    try {
+      if (!recipients) await refreshRecipients();
+      const files = await prepareFiles(picked);
+      const invalid = validateReport(fields, files.map(f => f.bytes.length));
+      if (invalid) throw new Error(invalid);
+
+      // Seal everything in this browser: one content key for the case, wrapped to each recipient and to the reporter.
+      const caseId = crypto.randomUUID();
+      const ck = await newContentKey();
+      const report = await seal(ck, new TextEncoder().encode(buildReportJson(fields, files.map(f => f.kind))));
+      const sealedFiles = await sealFiles(ck, files);
+      const phrase = newPhrase();
+      const kp = await generateKeyPair();
+      const authSalt = randomSalt();
+      const reporterKey = {
+        pub: kp.pub,
+        wrappedPriv: await protectWithPhrase(kp.privPkcs8, phrase),
+        authSalt,
+        authToken: await phraseAuthToken(phrase, authSalt),
+      };
+      const reporterWrap = { ...(await wrapContentKey(ck, caseId, kp)), kind: 'reporter' as const };
+      const keys = [
+        ...(await Promise.all(recipients!.map(async r => ({ ...(await wrapContentKey(ck, caseId, r)), kind: r.kind })))),
+        reporterWrap,
+      ];
+      const send = () => postJson('/reports', {
+        turnstile, caseId, category: fields.category, relationship: fields.relationship, channel: 'online',
+        report, keys, reporterKey, filesExpected: files.length,
+      });
+
+      const res = await send();
+      const failure = reportOutcome(res.status, res.ok ? undefined : (await res.clone().json().catch(() => ({}))).error);
+      if (failure) {
+        // A key holder changed since the page loaded: show the new list and stop. The reporter checks it
+        // against the list posted at the Coop Building and sends again (never resealed without them).
+        // The catch below resets Turnstile, since the Worker already spent this token.
+        if (failure.stale) await refreshRecipients().catch(() => list.replaceChildren());
+        throw new Error(failure.message);
+      }
+      const out = await res.json() as { code: string; caseId: string; uploads: { slot: number; token: string }[] };
+      const failed = await uploadFiles(caseId, out.uploads, sealedFiles);
+
+      // Shown once; kept only in this page's memory and on screen.
+      form.reset();
+      form.classList.add('hidden');
+      $('tl-code').textContent = out.code;
+      $('tl-phrase').textContent = phrase;
+      if (failed) {
+        const w = $('tl-file-warning');
+        w.textContent = `${failed} of ${files.length} file(s) did not upload. Your report was received; you can attach them to a reply on the follow-up page.`;
+        w.classList.remove('hidden');
+      }
+      $('tl-save').addEventListener('click', () => downloadText(`tip-line-${out.code}.txt`, phraseFileText(out.code, phrase)));
+      // Leaving the page (or putting it in the back-forward cache) clears the code and phrase from the screen.
+      addEventListener('pagehide', () => {
+        $('tl-code').textContent = '';
+        $('tl-phrase').textContent = '';
+      });
+      $('tl-done').classList.remove('hidden');
+      $('tl-done').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (e) {
+      showError(e instanceof Error ? e.message : 'The report could not be sent.');
+      resetTurnstile(form);
+    } finally {
+      submit.disabled = false;
+      busy.classList.add('hidden');
+    }
+  });
+
+  // Enabled only now that the handler is attached: the form works only through this script (method="dialog" never navigates).
+  submit.disabled = false;
+</script>

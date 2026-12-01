@@ -1,0 +1,24 @@
+---
+// Reporter follow-up page (spec 4.2, 5): noindex; no Cloudflare Web Analytics (public/_headers).
+import PageLayout from '~/layouts/PageLayout.astro';
+import Eyebrow from '~/components/Eyebrow.astro';
+import TiplineFollowUp from '~/components/TiplineFollowUp.astro';
+import { TIPLINE_LIVE } from '~/data/tipline';
+---
+<PageLayout title="Follow Up on a Report" description="Check the status of a report to the Ethics Committee and read its replies." noIndex={true}>
+  <section class="bg-brand-bg min-h-[60vh] py-10 md:py-16">
+    <div class="max-w-xl mx-auto px-4 space-y-6">
+      <div>
+        <Eyebrow>Ethics Committee</Eyebrow>
+        <h1 class="mt-2 text-3xl">Follow up on a report</h1>
+        <p class="mt-2 text-sm text-slate">Enter the reference code and the secret phrase you received when you sent your report.</p>
+      </div>
+      {TIPLINE_LIVE ? <TiplineFollowUp /> : (
+        <div class="bg-white border-t-[3px] border-orange rounded-b-lg p-6 md:p-8">
+          <h2 class="text-2xl">Coming soon</h2>
+          <p class="mt-3 text-sm text-ink">Online follow-up opens with the online form. See <a href="/ethics-tipline/" class="text-link font-semibold">Report a concern</a> for the other ways to reach the Ethics Committee.</p>
+        </div>
+      )}
+    </div>
+  </section>
+</PageLayout>

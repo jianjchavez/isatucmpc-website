@@ -1,0 +1,147 @@
+---
+// Committee viewer (spec 4.3-4.6, 8.3, 8.4). Rendered only when TIPLINE_COMMITTEE_LIVE is on. All decryption happens in this
+// browser; the session token and the unlocked key live in script memory only (tipline-viewer-session.ts).
+import PmesLetterhead from '~/components/PmesLetterhead.astro';
+import { CATEGORIES, RELATIONSHIPS } from '~/data/tipline';
+
+const input = 'w-full border-2 border-rule focus:border-navy rounded-md px-3 py-2 text-sm';
+const label = 'block text-xs font-display font-bold text-navy uppercase tracking-wider mb-1';
+const card = 'bg-white border-t-[3px] border-orange rounded-b-lg p-6 md:p-8';
+const submit = 'px-5 py-2.5 rounded-lg bg-orange text-white font-display font-bold text-sm disabled:opacity-50 disabled:cursor-not-allowed';
+const tab = 'px-3 py-1.5 rounded-lg border-2 border-navy text-navy font-display font-bold text-xs';
+const offlineText: [string, string, number][] = [
+  ['what', 'What happened (required)', 5], ['who', 'Who was involved', 2], ['whenWhere', 'When and where', 2],
+  ['howKnow', 'How the reporter knows', 2], ['evidence', 'Evidence and where it is', 2], ['othersKnow', 'Who else knows', 2],
+  ['reportedBefore', 'Reported before', 2],
+];
+---
+<div id="ev-root" class="print:hidden">
+  <p id="ev-error" class="mb-4" role="alert" hidden></p>
+
+  <form id="ev-signin" method="dialog" class={`${card} max-w-md space-y-4`} novalidate>
+    <h1 class="text-2xl">Committee sign-in</h1>
+    <div><label for="ev-user" class={label}>Username</label><input id="ev-user" name="username" required autocomplete="username" class={input} /></div>
+    <div><label for="ev-pass" class={label}>Password</label><input id="ev-pass" name="password" type="password" required autocomplete="current-password" class={input} /></div>
+    <button type="submit" class={submit} disabled>Sign in</button>
+  </form>
+
+  <div id="ev-pending" class={`${card} max-w-md`} hidden>
+    <h1 class="text-2xl">Key waiting for activation</h1>
+    <p class="mt-3 text-sm">This key (<span id="ev-pending-fp" class="font-mono font-bold"></span>) sees no cases until another active Ethics Committee member confirms its fingerprint aloud and activates it.</p>
+  </div>
+
+  <form id="ev-unlock" method="dialog" autocomplete="off" class={`${card} max-w-md space-y-4`} novalidate hidden>
+    <h1 class="text-2xl">Unlock your key</h1>
+    <div>
+      <label for="ev-passphrase" class={label}>Key passphrase</label>
+      <!-- Masked text, not a password field: no password-manager save prompt for the key passphrase. -->
+      <input id="ev-passphrase" name="passphrase" type="text" required autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" class={`${input} ev-masked`} />
+      <p class="mt-1 text-xs text-slate">Kept in this tab's memory only. The page locks after 15 minutes without activity.</p>
+    </div>
+    <button type="submit" class={submit} disabled>Unlock</button>
+  </form>
+
+  <div id="ev-app" hidden>
+    <div class="flex flex-wrap items-center gap-2 mb-4">
+      <button type="button" class={tab} data-view="cases">Cases</button>
+      <button type="button" class={tab} data-view="members" data-ethics-only>Key holders</button>
+      <button type="button" class={tab} data-view="offline" data-ethics-only>Log an offline report</button>
+      <button type="button" class={tab} data-view="figures" data-ethics-only>Quarterly figures</button>
+      <span id="ev-who" class="text-xs text-slate ml-auto"></span>
+      <button id="ev-lock" type="button" class={tab}>Lock</button>
+    </div>
+
+    <section id="ev-view-cases" class={card}>
+      <div id="ev-list"></div>
+      <div id="ev-case"></div>
+    </section>
+
+    <section id="ev-view-members" class={`${card} space-y-6`} hidden>
+      <h2 class="text-2xl">Key holders</h2>
+      <div id="ev-members-list"></div>
+      <form id="ev-invite" method="dialog" autocomplete="off" class="space-y-3 border-t border-rule pt-4" novalidate>
+        <h3 class="text-lg">Invite a key holder</h3>
+        <div class="grid sm:grid-cols-2 gap-3">
+          <div><label for="ev-inv-role" class={label}>Committee</label>
+            <select id="ev-inv-role" name="role" class={input}><option value="ethics">Ethics Committee</option><option value="audit">Audit Committee</option></select></div>
+          <div><label for="ev-inv-drole" class={label}>Role shown with the fingerprint</label><input id="ev-inv-drole" name="displayRole" required maxlength="60" placeholder="Ethics Committee Member" class={input} /></div>
+          <div><label for="ev-inv-user" class={label}>Username</label><input id="ev-inv-user" name="username" required pattern="[A-Za-z0-9._-]{3,40}" autocomplete="off" class={input} /></div>
+          <div><label for="ev-inv-replaces" class={label}>Re-enrollment of</label><select id="ev-inv-replaces" name="replaces" class={input}></select></div>
+        </div>
+        <button type="submit" class={submit} disabled>Create invite link</button>
+        <div id="ev-invite-out" role="status"></div>
+      </form>
+    </section>
+
+    <section id="ev-view-offline" class={card} hidden>
+      <h2 class="text-2xl">Log an offline report</h2>
+      <p class="mt-2 text-sm text-slate">For a drop-box letter, an email, a call or a visit. It is sealed in this browser the same way as the online form; the logging member is recorded.</p>
+      <form id="ev-offline" method="dialog" autocomplete="off" class="mt-4 space-y-4" novalidate>
+        <div class="grid sm:grid-cols-3 gap-3">
+          <div><label for="ev-off-channel" class={label}>Channel</label>
+            <select id="ev-off-channel" name="channel" class={input}>
+              <option value="drop-box">Drop box</option><option value="email">Email</option><option value="phone">Phone</option><option value="in-person">In person</option>
+            </select></div>
+          <div><label for="ev-off-cat" class={label}>Category</label>
+            <select id="ev-off-cat" name="category" class={input}>{CATEGORIES.map(c => <option value={c.slug}>{c.label}</option>)}</select></div>
+          <div><label for="ev-off-rel" class={label}>Relationship</label>
+            <select id="ev-off-rel" name="relationship" class={input}>{RELATIONSHIPS.map(r => <option value={r.slug}>{r.label}</option>)}</select></div>
+        </div>
+        {offlineText.map(([name, text, rows]) => (
+          <div><label for={`ev-off-${name}`} class={label}>{text}</label><textarea id={`ev-off-${name}`} name={name} rows={rows} class={input}></textarea></div>
+        ))}
+        <div class="grid sm:grid-cols-2 gap-3">
+          <div><label for="ev-off-name" class={label}>Reporter's name (optional)</label><input id="ev-off-name" name="name" autocomplete="off" class={input} /></div>
+          <div><label for="ev-off-contact" class={label}>Reporter's contact (optional)</label><input id="ev-off-contact" name="contact" autocomplete="off" class={input} /></div>
+        </div>
+        <div><label for="ev-off-files" class={label}>Scans or photos (optional)</label>
+          <input id="ev-off-files" type="file" multiple accept="image/jpeg,image/png,application/pdf" class="text-sm" />
+          <p class="mt-1 text-xs text-slate">Up to 5 files: JPG, PNG or PDF, 10 MB in all.</p></div>
+        <label class="flex gap-2 items-center text-sm"><input type="checkbox" name="giveKey" /> Give the reporter a reference code and phrase for online follow-up</label>
+        <button type="submit" class={submit} disabled>Seal and log</button>
+        <div id="ev-offline-out" role="status"></div>
+      </form>
+    </section>
+
+    <section id="ev-view-figures" class={card} hidden>
+      <h2 class="text-2xl">Quarterly figures</h2>
+      <p class="mt-2 text-sm text-slate">Counts for the Board and the General Assembly. Whole calendar quarters only; no names and no content.</p>
+      <form id="ev-figures" method="dialog" autocomplete="off" class="mt-4 flex flex-wrap gap-3 items-end" novalidate>
+        <div><label for="ev-fig-year" class={label}>Year</label><select id="ev-fig-year" name="year" class={input}></select></div>
+        <div><label for="ev-fig-from" class={label}>From</label>
+          <select id="ev-fig-from" name="fromQ" class={input}>{[1, 2, 3, 4].map(q => <option value={q}>Q{q}</option>)}</select></div>
+        <div><label for="ev-fig-to" class={label}>To</label>
+          <select id="ev-fig-to" name="toQ" class={input}>{[1, 2, 3, 4].map(q => <option value={q} selected={q === 4}>Q{q}</option>)}</select></div>
+        <button type="submit" class={submit} disabled>Show figures</button>
+      </form>
+      <div id="ev-figures-out" role="status"></div>
+    </section>
+  </div>
+</div>
+
+<!-- Print sheet (spec 8.3): filled only for printing, emptied afterwards. Lean letterhead (Tier 1, Board-facing). -->
+<div id="ev-print" class="ev-print">
+  <div id="ev-print-wm" class="ev-wm" aria-hidden="true" hidden></div>
+  <PmesLetterhead tier="lean" />
+  <h1 id="ev-print-title" class="mt-4 text-xl"></h1>
+  <div id="ev-print-body" class="mt-2 text-sm"></div>
+  <p class="mt-6 text-xs">Confidential. Ethics Committee record; taken out of the viewer only by this logged print. Return or destroy it as the policy requires.</p>
+</div>
+
+<style>
+  .ev-masked { -webkit-text-security: disc; }
+  .ev-print { display: none; }
+  @media print {
+    @page { size: A4; margin: 18mm 20mm; }
+    .ev-print[data-ready] { display: block; color: #111827; }
+    .ev-wm {
+      position: fixed; top: 50%; left: 50%; width: 140%; transform: translate(-50%, -50%) rotate(-35deg);
+      text-align: center; font: 700 18pt 'Montserrat', sans-serif; color: rgba(1, 0, 102, 0.14); white-space: normal; z-index: 10; pointer-events: none;
+    }
+  }
+</style>
+
+<script>
+  import { initViewer } from '~/components/tipline-viewer-app';
+  initViewer();
+</script>

@@ -1,0 +1,43 @@
+---
+// Committee enrollment (spec 4.3.1). Rendered only when TIPLINE_COMMITTEE_LIVE is on. The key pair is made in this browser;
+// only the passphrase-wrapped private key leaves it. The invite token comes from the URL fragment (never sent in a URL).
+const input = 'w-full border-2 border-rule focus:border-navy rounded-md px-3 py-2 text-sm';
+const label = 'block text-xs font-display font-bold text-navy uppercase tracking-wider mb-1';
+const card = 'bg-white border-t-[3px] border-orange rounded-b-lg p-6 md:p-8';
+---
+<div id="en-root" class="max-w-xl space-y-4">
+  <h1 class="text-3xl">Enroll your committee key</h1>
+  <p class="text-sm text-slate">Use the one-time invite link the Ethics Committee Chair gave you. The sign-in password and the key passphrase are two different secrets: the passphrase never leaves this browser and cannot be recovered.</p>
+  <p id="en-error" role="alert" hidden></p>
+
+  <form id="en-form" method="dialog" autocomplete="off" class={`${card} space-y-4`} novalidate>
+    <div><label for="en-user" class={label}>Username (as given with the invite)</label><input id="en-user" name="username" required autocomplete="username" pattern="[A-Za-z0-9._-]{3,40}" class={input} /></div>
+    <div><label for="en-name" class={label}>Your name (printed in the watermark of anything you print)</label><input id="en-name" name="displayName" required maxlength="80" autocomplete="off" class={input} /></div>
+    <div><label for="en-email" class={label}>Personal email for alerts (optional)</label><input id="en-email" name="alertEmail" type="email" autocomplete="off" class={input} />
+      <p class="mt-1 text-xs text-slate">Alerts carry only a reference code, a date and a channel; never report content.</p></div>
+    <div><label for="en-pass" class={label}>Sign-in password (at least 12 characters)</label><input id="en-pass" name="password" type="password" required minlength="12" autocomplete="new-password" class={input} /></div>
+    <div><label for="en-pass2" class={label}>Sign-in password again</label><input id="en-pass2" name="password2" type="password" required autocomplete="new-password" class={input} /></div>
+    <div>
+      <label for="en-passphrase" class={label}>Key passphrase (at least five words)</label>
+      <div class="flex gap-2">
+        <input id="en-passphrase" name="passphrase" type="text" required autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" class={input} />
+        <button id="en-suggest" type="button" class="px-3 rounded-md border-2 border-rule text-sm text-navy font-semibold whitespace-nowrap">Suggest five words</button>
+      </div>
+      <p class="mt-1 text-xs text-slate">Write it on paper and keep it apart from the password. If it is lost, the Chair issues a new invite and another member re-shares the cases.</p>
+    </div>
+    <button type="submit" class="px-5 py-2.5 rounded-lg bg-orange text-white font-display font-bold text-sm disabled:opacity-50 disabled:cursor-not-allowed" disabled>Make my key and enroll</button>
+  </form>
+
+  <div id="en-done" class={card} hidden>
+    <h2 class="text-2xl">Your key fingerprint</h2>
+    <p id="en-fp" class="mt-3 font-mono text-2xl font-bold tracking-wider"></p>
+    <p class="mt-3 text-sm">Read this aloud to another member of the committee.</p>
+    <p id="en-status" class="mt-2 text-sm"></p>
+    <p class="mt-4 text-sm"><a href="/ethics/" class="text-link font-semibold">Go to committee sign-in</a></p>
+  </div>
+</div>
+
+<script>
+  import { initEnroll } from '~/components/tipline-viewer-enroll';
+  initEnroll();
+</script>

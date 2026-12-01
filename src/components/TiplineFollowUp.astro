@@ -1,0 +1,224 @@
+---
+// Live reporter follow-up (spec 4.2). Rendered only when TIPLINE_LIVE is on.
+// The phrase never leaves the browser: it unlocks the reporter key here and derives the auth token.
+// Sign-in and each reply carry a fresh Turnstile token (BaseLayout loads the widget script); there is no lockout.
+import Button from '~/components/Button.astro';
+
+const input = 'w-full border-2 border-rule focus:border-navy rounded-md px-3 py-2 text-sm';
+const label = 'block text-xs font-display font-bold text-navy uppercase tracking-wider mb-1';
+---
+<div>
+  <form id="tf-form" method="dialog" autocomplete="off" class="bg-white border-t-[3px] border-orange rounded-b-lg p-6 md:p-8 space-y-5" novalidate>
+    <div>
+      <label for="tf-code" class={label}>Reference code</label>
+      <input id="tf-code" name="code" type="text" required placeholder="WB-2026-001" autocomplete="off" autocapitalize="characters" spellcheck="false" class={`${input} uppercase font-display font-bold tracking-wider`} />
+    </div>
+    <div>
+      <label for="tf-phrase" class={label}>Secret phrase</label>
+      <div class="flex gap-2">
+        <!-- Plain text masked by CSS, not type="password": no password-manager save prompt for the phrase. -->
+        <input id="tf-phrase" name="phrase" type="text" required autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" class={`${input} tf-masked`} />
+        <button id="tf-phrase-show" type="button" aria-pressed="false" aria-controls="tf-phrase" class="px-3 rounded-md border-2 border-rule text-sm text-navy font-semibold">Show</button>
+      </div>
+      <p class="mt-1 text-xs text-slate">The six words you were given when you sent the report.</p>
+    </div>
+    <div class="cf-turnstile" data-sitekey="0x4AAAAAADX7ERaWq-wd4wB5"></div>
+    <Button type="submit" variant="primary" size="md" showArrow disabled>Open my report</Button>
+    <p id="tf-busy" class="hidden text-sm text-slate" role="status">Unlocking. This takes a few seconds.</p>
+    <div id="tf-error" class="hidden p-3 rounded text-sm bg-error text-white" role="alert"></div>
+  </form>
+
+  <section id="tf-case" class="hidden bg-white border-t-[3px] border-orange rounded-b-lg p-6 md:p-8 space-y-6">
+    <div>
+      <h2 class="text-2xl"><span id="tf-case-code"></span></h2>
+      <dl id="tf-facts" class="mt-3 grid sm:grid-cols-2 gap-2 text-sm"></dl>
+    </div>
+    <div>
+      <h3 class="text-lg">Messages</h3>
+      <ol id="tf-thread" class="mt-3 space-y-3"></ol>
+    </div>
+    <form id="tf-reply" method="dialog" autocomplete="off" class="space-y-4" novalidate>
+      <div>
+        <label for="tf-reply-body" class={label}>Add information or reply</label>
+        <textarea id="tf-reply-body" name="body" rows="5" required class={input}></textarea>
+      </div>
+      <div>
+        <label for="tf-reply-files" class={label}>Attachments (optional)</label>
+        <input id="tf-reply-files" type="file" multiple accept="image/jpeg,image/png,application/pdf" class="text-sm" />
+        <p class="mt-1 text-xs text-slate">Up to 5 files: JPG, PNG or PDF, 10 MB in all. Photos are re-saved to remove hidden location data.</p>
+      </div>
+      <div class="cf-turnstile" data-sitekey="0x4AAAAAADX7ERaWq-wd4wB5"></div>
+      <Button type="submit" variant="primary" size="md" disabled>Seal and send reply</Button>
+      <div id="tf-reply-status" class="hidden p-3 rounded text-sm" role="status"></div>
+    </form>
+    <button id="tf-close" type="button" class="text-sm text-link font-semibold">Close and clear this page</button>
+  </section>
+</div>
+
+<style>
+  .tf-masked { -webkit-text-security: disc; }
+</style>
+
+<script>
+  import {
+    open as openSealed, phraseAuthToken, seal, unprotectWithPhrase, unwrapContentKey, type Wrapped,
+  } from '~/lib/tipline-crypto';
+  import { followUpError, statusLabel, validateReply } from '~/components/tipline-report-logic';
+  import { postJson, prepareFiles, resetTurnstile, sealFiles, turnstileToken, uploadFiles } from '~/components/tipline-client';
+
+  type Thread = {
+    caseId: string; status: string; receivedAt: string; acknowledgedAt: string | null; closedAt: string | null;
+    wrappedPriv: { salt: string; iv: string; ct: string }; reporterKey: Wrapped;
+    messages: { author: string; createdAt: string; iv: string; ct: string }[];
+  };
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+  const form = $<HTMLFormElement>('tf-form'), reply = $<HTMLFormElement>('tf-reply');
+  const errorBox = $('tf-error'), busy = $('tf-busy'), replyStatus = $('tf-reply-status');
+  // Held in this tab's memory only, while the case is open on screen.
+  let session: { code: string; authToken: string; caseId: string; ck: string; thread: Thread } | null = null;
+
+  const date = (iso: string) => new Date(iso).toLocaleString('en-US', { timeZone: 'Asia/Manila', dateStyle: 'long', timeStyle: 'short' });
+
+  function showError(msg: string) {
+    errorBox.textContent = msg;
+    errorBox.classList.remove('hidden');
+  }
+
+  const failure = async (res: Response) =>
+    new Error(followUpError(res.status, (await res.clone().json().catch(() => ({})) as { error?: string }).error));
+
+  async function render(t: Thread, ck: string) {
+    $('tf-case-code').textContent = session!.code;
+    const facts: [string, string | null][] = [
+      ['Status', statusLabel(t.status)], ['Received', date(t.receivedAt)],
+      ['Acknowledged', t.acknowledgedAt && date(t.acknowledgedAt)], ['Closed', t.closedAt && date(t.closedAt)],
+    ];
+    $('tf-facts').replaceChildren(...facts.filter(([, v]) => v).map(([k, v]) => {
+      const div = document.createElement('div');
+      const dt = document.createElement('dt');
+      dt.className = 'text-xs font-display font-bold text-navy uppercase tracking-wider';
+      dt.textContent = k;
+      const dd = document.createElement('dd');
+      dd.textContent = v;
+      div.append(dt, dd);
+      return div;
+    }));
+    const items = await Promise.all(t.messages.map(async m => {
+      const li = document.createElement('li');
+      li.className = `p-3 rounded ${m.author === 'reporter' ? 'bg-brand-bg' : 'border-2 border-rule'}`;
+      const head = document.createElement('div');
+      head.className = 'text-xs text-slate';
+      head.textContent = `${m.author === 'reporter' ? 'You' : 'Ethics Committee'} · ${date(m.createdAt)}`;
+      const body = document.createElement('p');
+      body.className = 'mt-1 text-sm whitespace-pre-wrap';
+      try {
+        body.textContent = new TextDecoder().decode(await openSealed(ck, { iv: m.iv, ct: m.ct }));
+      } catch {
+        body.textContent = '(This message could not be opened.)';
+      }
+      li.append(head, body);
+      return li;
+    }));
+    const thread = $('tf-thread');
+    if (items.length) thread.replaceChildren(...items);
+    else {
+      const li = document.createElement('li');
+      li.className = 'text-sm text-slate';
+      li.textContent = 'No messages yet. The Ethics Committee acknowledges reports within 7 days.';
+      thread.replaceChildren(li);
+    }
+  }
+
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    errorBox.classList.add('hidden');
+    const code = $<HTMLInputElement>('tf-code').value.trim().toUpperCase();
+    const phrase = $<HTMLInputElement>('tf-phrase').value;
+    if (!/^WB-\d{4}-\d{3,6}$/.test(code)) return showError('The reference code looks like WB-2026-001.');
+    if (phrase.trim().split(/\s+/).length !== 6) return showError('The secret phrase has six words.');
+    const turnstile = turnstileToken(form);
+    if (!turnstile) return showError('Please complete the security check.');
+    busy.classList.remove('hidden');
+    try {
+      const saltsRes = await postJson('/follow-up/salts', { code });
+      if (!saltsRes.ok) throw await failure(saltsRes);
+      const { authSalt } = await saltsRes.json() as { authSalt: string };
+      const authToken = await phraseAuthToken(phrase, authSalt);
+      const res = await postJson('/follow-up', { turnstile, code, authToken });
+      if (!res.ok) throw await failure(res);
+      const t = await res.json() as Thread;
+      const priv = await unprotectWithPhrase(t.wrappedPriv, phrase);
+      const ck = await unwrapContentKey(t.reporterKey, t.caseId, priv);
+      session = { code, authToken, caseId: t.caseId, ck, thread: t };
+      form.reset();
+      form.classList.add('hidden');
+      await render(t, ck);
+      $('tf-case').classList.remove('hidden');
+      // The reply widget rendered while hidden: give it a fresh token now that it shows.
+      resetTurnstile(reply);
+    } catch (e) {
+      showError(e instanceof Error && e.message ? e.message : 'The report could not be opened.');
+    } finally {
+      // Each token is spent by the Worker, so every attempt gets a new one.
+      resetTurnstile(form);
+      busy.classList.add('hidden');
+    }
+  });
+
+  function replyMessage(msg: string, ok: boolean) {
+    replyStatus.textContent = msg;
+    replyStatus.className = `p-3 rounded text-sm ${ok ? 'bg-brand-bg' : 'bg-error text-white'}`;
+  }
+
+  reply.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (!session) return;
+    const text = $<HTMLTextAreaElement>('tf-reply-body').value;
+    const early = validateReply(text, []);
+    if (early) return replyMessage(early, false);
+    const turnstile = turnstileToken(reply);
+    if (!turnstile) return replyMessage('Please complete the security check.', false);
+    const picked = Array.from($<HTMLInputElement>('tf-reply-files').files ?? []);
+    const submit = reply.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    submit.disabled = true;
+    replyMessage('Sealing and sending…', true);
+    try {
+      const files = await prepareFiles(picked);
+      const invalid = validateReply(text, files.map(f => f.bytes.length));
+      if (invalid) throw new Error(invalid);
+      const body = await seal(session.ck, new TextEncoder().encode(text.trim()));
+      const sealedFiles = await sealFiles(session.ck, files);
+      const res = await postJson('/follow-up/messages', {
+        turnstile, code: session.code, authToken: session.authToken, body, filesExpected: files.length,
+      });
+      if (!res.ok) throw await failure(res);
+      const out = await res.json() as { uploads: { slot: number; token: string }[] };
+      const failed = await uploadFiles(session.caseId, out.uploads, sealedFiles);
+      reply.reset();
+      replyMessage(failed ? `Reply sent, but ${failed} file(s) did not upload. Please try those again in a new reply.` : 'Reply sent.', !failed);
+      // Shown from what was sent: reloading the thread would need another security check.
+      session.thread.messages.push({ author: 'reporter', createdAt: new Date().toISOString(), iv: body.iv, ct: body.ct });
+      await render(session.thread, session.ck);
+    } catch (e) {
+      replyMessage(e instanceof Error && e.message ? e.message : 'The reply could not be sent.', false);
+    } finally {
+      resetTurnstile(reply);
+      submit.disabled = false;
+    }
+  });
+
+  $('tf-close').addEventListener('click', () => {
+    session = null;
+    location.reload();
+  });
+
+  const phraseInput = $<HTMLInputElement>('tf-phrase'), show = $<HTMLButtonElement>('tf-phrase-show');
+  show.addEventListener('click', () => {
+    const shown = phraseInput.classList.toggle('tf-masked') === false;
+    show.textContent = shown ? 'Hide' : 'Show';
+    show.setAttribute('aria-pressed', String(shown));
+  });
+
+  // Enabled only now that the handlers are attached (method="dialog" never navigates).
+  for (const f of [form, reply]) f.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled = false;
+</script>
