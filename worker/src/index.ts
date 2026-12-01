@@ -10,6 +10,7 @@ import { pullRoutes } from './membership/pull-routes';
 import { purgeExpiredPayloads } from './membership/retention';
 import { verifyTurnstile } from './turnstile';
 import { pmes } from './pmes/routes';
+import { tipline } from './tipline/routes';
 
 export type Env = {
   SITE_ORIGIN: string;
@@ -168,6 +169,7 @@ async function officePacket(raw: unknown, applicationNo: string, authority?: Aut
 
 app.route('/api/pmes', pmes);
 app.route('/api/mf', pullRoutes);
+app.route('/api/tipline', tipline);
 
 async function scheduled(controller: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
   try {

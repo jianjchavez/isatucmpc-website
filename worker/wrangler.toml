@@ -33,6 +33,12 @@ PMES_SELF_PACED = "on"
 PMES_ONLINE_PRESENTER = "Mrs. Gloria A. Resano"
 SITE_URL = "https://isatucmpc.coop"
 
+# ---- Ethics tip line (docs/superpowers/specs/2026-12-01-tipline-design.md) ----
+# Every /api/tipline route returns 404 unless this is "on" AND its D1 and R2 bindings exist.
+# The bindings are added only at rollout; see worker/README-tipline.md (runbook).
+TIPLINE_ENABLED = "off"
+TIPLINE_RETENTION_YEARS = "5"
+
 [[d1_databases]]
 binding = "PMES_DB"
 database_name = "isatucmpc-pmes"

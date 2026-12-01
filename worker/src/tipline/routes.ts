@@ -1,0 +1,33 @@
+// Ethics tip line API, mounted at /api/tipline (spec section 7). Off by default.
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import { tiplineOn, type TiplineEnv } from './env';
+
+export const tipline = new Hono<{ Bindings: TiplineEnv }>();
+
+// The gate comes first: when off or unbound, nothing (not even CORS) reveals the routes exist.
+tipline.use('*', async (c, next) => {
+  if (!tiplineOn(c.env)) return c.json({ error: 'not-found' }, 404);
+  await next();
+});
+
+const allowedOrigins = (env: TiplineEnv) => env.SITE_ORIGIN.split(',').map(o => o.trim()).filter(Boolean);
+
+tipline.use(
+  '*',
+  cors({
+    origin: (origin, c) => (allowedOrigins(c.env).includes(origin) ? origin : null),
+    allowMethods: ['GET', 'POST', 'OPTIONS'],
+    allowHeaders: ['content-type', 'authorization'],
+    maxAge: 86400,
+  }),
+);
+
+tipline.post('*', async (c, next) => {
+  const origin = c.req.header('origin');
+  if (!origin || !allowedOrigins(c.env).includes(origin)) return c.json({ error: 'forbidden' }, 403);
+  await next();
+});
+
+// Liveness probe for the gate; reveals nothing beyond "the tip line is on".
+tipline.get('/_ping', c => c.json({ ok: true }));
