@@ -107,6 +107,28 @@ afterEach(async () => {
 
 describe('ethics tip line end to end', () => {
   it('full flow with the real sealing library against the real routes', async () => {
+    // 0. Before any Ethics key is active the vault is the only recipient, and the Worker refuses the report.
+    const early = await json<{ recipients: { fingerprint: string; pub: string; kind: 'member' | 'vault' }[] }>(await call('GET', '/recipients'));
+    expect(early.recipients.map(r => r.kind)).toEqual(['vault']);
+    const earlyId = crypto.randomUUID();
+    const earlyCk = await newContentKey();
+    const earlyReporter = await generateKeyPair();
+    const earlySalt = b64(crypto.getRandomValues(new Uint8Array(16)));
+    const refused = await call('POST', '/reports', {
+      turnstile: 'test-turnstile-token', caseId: earlyId, category: 'fraud-theft', relationship: 'member', channel: 'online',
+      report: await seal(earlyCk, enc(JSON.stringify({ text: REPORT }))),
+      keys: [{ ...(await wrapContentKey(earlyCk, earlyId, early.recipients[0])), kind: 'vault' },
+        { ...(await wrapContentKey(earlyCk, earlyId, earlyReporter)), kind: 'reporter' }],
+      reporterKey: {
+        pub: earlyReporter.pub, wrappedPriv: await protectWithPhrase(earlyReporter.privPkcs8, 'one two three four five six'), authSalt: earlySalt,
+        authToken: await phraseAuthToken('one two three four five six', earlySalt),
+      },
+      filesExpected: 0,
+    });
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toEqual({ error: 'no-recipients' });
+    expect(await env.TIP_DB.prepare('SELECT COUNT(*) AS n FROM tip_cases').first('n')).toBe(0);
+
     // 1. Bootstrap Chair: the bootstrap invite (activate_on_enroll) activates the first Ethics key on enrolment.
     const bootstrap = `tok-${crypto.randomUUID()}`;
     await env.TIP_DB.prepare(`INSERT INTO tip_invites (id, token_hash, role, display_role, username, activate_on_enroll, expires_at)
@@ -176,6 +198,25 @@ describe('ethics tip line end to end', () => {
     const bView = await json<any>(await call('GET', `/cases/${caseId}`, undefined, b.token));
     expect(JSON.parse(dec(await openSealed(await unwrapContentKey(bView.myKey, caseId, b.priv), bView.report)))).toEqual({ text: REPORT });
 
+    // 5b. A late member C enrols after the case exists. The Chair issued the invite, so B activates it: B's browser
+    //     unwraps the case key with B's own key and re-seals it to C (the server never sees it). C then decrypts.
+    const invC = await json<{ inviteUrl: string }>(await call('POST', '/invites',
+      { role: 'ethics', displayRole: 'Ethics Committee Member', username: 'memberc' }, a.token));
+    const kpC = await enrol(invC.inviteUrl.split('#')[1], 'memberc');
+    const cRow = (await json<{ members: { id: string; fingerprint: string; pub: string }[] }>(await call('GET', '/members', undefined, b.token)))
+      .members.find(m => m.fingerprint === kpC.fingerprint)!;
+    expect((await call('POST', `/members/${cRow.id}/activate`, { keys: [] }, a.token)).status).toBe(403);
+    const forC = await json<any>(await call('GET', `/cases/${caseId}?purpose=activation`, undefined, b.token));
+    const bCk = await unwrapContentKey(forC.myKey, caseId, b.priv);
+    await json(await call('POST', `/members/${cRow.id}/activate`,
+      { keys: [{ caseId, wrapped: await wrapContentKey(bCk, caseId, { fingerprint: cRow.fingerprint, pub: cRow.pub }) }] }, b.token));
+    const late = await signIn('memberc');
+    const cView = await json<any>(await call('GET', `/cases/${caseId}`, undefined, late.token));
+    const cCk = await unwrapContentKey(cView.myKey, caseId, late.priv);
+    expect(JSON.parse(dec(await openSealed(cCk, cView.report)))).toEqual({ text: REPORT });
+    const cFile = new Uint8Array(await (await call('GET', `/cases/${caseId}/files/${cView.files[0].id}`, undefined, late.token)).arrayBuffer());
+    expect(dec(await openBytes(cCk, cView.files[0].iv, cFile))).toBe(dec(FILE));
+
     // 6. A messages the reporter (final: false); the reporter follow-up decrypts it.
     await json(await call('POST', `/cases/${caseId}/messages`, { body: await seal(aCk, enc(MESSAGE)) }, a.token), 201);
     const salts = await json<{ authSalt: string; wrapSalt: string }>(await call('POST', '/follow-up/salts', { code: submitted.code }));
@@ -221,6 +262,19 @@ describe('ethics tip line end to end', () => {
     expect(statsText).not.toContain(submitted.code);
     expect(statsText).not.toContain(caseId);
 
+    // 9b. Nothing the server stored is readable: no tip_* row and no R2 object holds the report, message or file text.
+    const tables = (await env.TIP_DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'tip_%'").all<{ name: string }>()).results;
+    expect(tables.length).toBeGreaterThanOrEqual(15);
+    let stored = '';
+    for (const { name } of tables) {
+      const rows = (await env.TIP_DB.prepare(`SELECT * FROM ${name}`).all()).results;
+      stored += JSON.stringify(rows, (_k, v) => (v instanceof ArrayBuffer ? dec(new Uint8Array(v)) : v));
+    }
+    for (const plain of [REPORT, MESSAGE, dec(FILE), phrase]) expect(stored).not.toContain(plain);
+    for (const o of (await env.TIP_FILES.list()).objects) {
+      expect(dec(new Uint8Array(await (await env.TIP_FILES.get(o.key))!.arrayBuffer()))).not.toContain(dec(FILE));
+    }
+
     // 10. Close the case, jump past the 5-year retention period.
     await json(await call('POST', `/cases/${caseId}/status`, { status: 'closed' }, a.token));
     const r2 = await env.TIP_DB.prepare('SELECT r2_key FROM tip_files WHERE case_id = ?').bind(caseId).first<{ r2_key: string }>();
@@ -249,8 +303,14 @@ describe('ethics tip line end to end', () => {
     const kinds = (await env.TIP_DB.prepare('SELECT kind FROM tip_events WHERE case_id = ?').bind(caseId).all<{ kind: string }>()).results.map(e => e.kind);
     for (const k of ['open', 'file_open', 'print', 'message', 'grant', 'revoke', 'status', 'dispose_request', 'dispose']) expect(kinds, k).toContain(k);
     // The reporter can no longer follow up and a disposed case is gone from the viewer.
+    // A disposed code answers exactly like an unknown one.
     const gone = await call('POST', '/follow-up', { code: submitted.code, authToken: await phraseAuthToken(phrase, salts.authSalt) });
-    expect(gone.status).not.toBe(200);
-    expect((await call('GET', `/cases/${caseId}`, undefined, a2.token)).status).toBe(404);
+    expect(gone.status).toBe(401);
+    expect(await gone.json()).toEqual({ error: 'unauthorized' });
+    const goneCase = await call('GET', `/cases/${caseId}`, undefined, a2.token);
+    expect(goneCase.status).toBe(404);
+    expect(await goneCase.json()).toEqual({ error: 'not-found' });
+    expect((await call('GET', `/cases/${caseId}/files/${view.files[0].id}`, undefined, a2.token)).status).toBe(404);
+    expect((await json<{ cases: unknown[] }>(await call('GET', '/cases', undefined, a2.token))).cases).toHaveLength(0);
   });
 });
