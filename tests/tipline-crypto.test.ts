@@ -7,11 +7,14 @@ import {
   generateKeyPair,
   newContentKey,
   newPhrase,
+  normalizePhrase,
   open,
   phraseAuthToken,
   protectPrivateKey,
+  protectWithPhrase,
   seal,
   unprotectPrivateKey,
+  unprotectWithPhrase,
   unwrapContentKey,
   wrapContentKey,
 } from '~/lib/tipline-crypto';
@@ -20,6 +23,7 @@ import { WORDS } from '~/data/tipline-words';
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 const salt = 'AAECAwQFBgcICQoLDA0ODw'; // 16 bytes, base64url
+const flip = (b64: string): string => (b64[0] === 'A' ? 'B' : 'A') + b64.slice(1);
 
 beforeAll(() => __setIterationsForTest(1000));
 afterAll(() => __setIterationsForTest(PBKDF2_ITERATIONS));
@@ -55,8 +59,7 @@ describe('tipline crypto', () => {
   it('tampered ct throws (GCM)', async () => {
     const ck = await newContentKey();
     const s = await seal(ck, enc.encode('a report'));
-    const flipped = s.ct[0] === 'A' ? 'B' + s.ct.slice(1) : 'A' + s.ct.slice(1);
-    await expect(open(ck, { iv: s.iv, ct: flipped })).rejects.toThrow();
+    await expect(open(ck, { iv: s.iv, ct: flip(s.ct) })).rejects.toThrow();
   });
 
   it('wrong passphrase throws', async () => {
@@ -97,5 +100,33 @@ describe('tipline crypto', () => {
   it('WORDS has 2048 unique entries', () => {
     expect(WORDS).toHaveLength(2048);
     expect(new Set(WORDS).size).toBe(2048);
+  });
+
+  it('seal/open round-trips empty data, all 256 byte values and lengths 1, 2, 3', async () => {
+    const ck = await newContentKey();
+    const all = Uint8Array.from({ length: 256 }, (_, i) => i);
+    for (const data of [new Uint8Array(0), all, all.slice(0, 1), all.slice(0, 2), all.slice(0, 3)]) {
+      expect(await open(ck, await seal(ck, data))).toEqual(data);
+    }
+  });
+
+  it('tampering a Wrapped envelope iv, ct or ephPub makes unwrap reject', async () => {
+    const ck = await newContentKey();
+    const kp = await generateKeyPair();
+    const w = await wrapContentKey(ck, 'case-1', kp);
+    for (const field of ['iv', 'ct', 'ephPub'] as const) {
+      await expect(unwrapContentKey({ ...w, [field]: flip(w[field]) }, 'case-1', kp.privPkcs8)).rejects.toThrow();
+    }
+  });
+
+  it('normalizePhrase trims, lowercases and collapses whitespace', () => {
+    expect(normalizePhrase('  Abandon\t ABILITY  ')).toBe('abandon ability');
+  });
+
+  it('protectWithPhrase/unprotectWithPhrase normalize the phrase', async () => {
+    const kp = await generateKeyPair();
+    const p = await protectWithPhrase(kp.privPkcs8, 'Abandon  ability');
+    expect(await unprotectWithPhrase(p, 'abandon ability')).toBe(kp.privPkcs8);
+    await expect(unprotectWithPhrase(p, 'abandon able')).rejects.toThrow();
   });
 });

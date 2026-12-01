@@ -95,7 +95,7 @@ async function wrappingKey(
 
 export async function wrapContentKey(ck: B64, caseId: string, to: PublicKeyInfo): Promise<Wrapped> {
   const recipient = await subtle.importKey('raw', fromB64(to.pub), ECDH, false, []);
-  const eph = await subtle.generateKey(ECDH, true, ['deriveBits']);
+  const eph = await subtle.generateKey(ECDH, false, ['deriveBits']); // public key stays exportable
   const key = await wrappingKey(eph.privateKey, recipient, caseId, to.fingerprint);
   const { iv, ct } = await aesEncrypt(key, fromB64(ck));
   const ephPub = toB64(await subtle.exportKey('raw', eph.publicKey));
@@ -135,7 +135,16 @@ export function newPhrase(): string {
   return Array.from(crypto.getRandomValues(new Uint16Array(6)), (n) => WORDS[n & 0x7ff]).join(' ');
 }
 
-const normalizePhrase = (phrase: string): string => phrase.trim().toLowerCase().replace(/\s+/g, ' ');
+export const normalizePhrase = (phrase: string): string => phrase.trim().toLowerCase().replace(/\s+/g, ' ');
+
+/** Protect the reporter key with the normalized phrase (same normalization as the auth token). */
+export function protectWithPhrase(privPkcs8: B64, phrase: string): Promise<{ salt: B64; iv: B64; ct: B64 }> {
+  return protectPrivateKey(privPkcs8, normalizePhrase(phrase));
+}
+
+export function unprotectWithPhrase(p: { salt: B64; iv: B64; ct: B64 }, phrase: string): Promise<B64> {
+  return unprotectPrivateKey(p, normalizePhrase(phrase));
+}
 
 export async function phraseAuthToken(phrase: string, authSalt: B64): Promise<B64> {
   return toB64(await pbkdf2Bits(normalizePhrase(phrase), fromB64(authSalt)));
