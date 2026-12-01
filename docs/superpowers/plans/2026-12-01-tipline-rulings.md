@@ -1,0 +1,75 @@
+# Ethics Tip Line — build rulings (decision log)
+
+Decisions made during the subagent build of plan `2026-12-01-tipline.md` on branch `feat/tipline`, in the order made. Each says why and, where stated, what it costs if wrong. Later rulings supersede earlier ones where they conflict (marked REVISED).
+
+- filesReceived = COUNT(tip_files WHERE message_id IS NULL) for the case; no extra column — derived data stays derived — cost if wrong: one query.
+- tip_events.kind is TEXT validated in app code (no CHECK), allowed kinds = open, file_open, print, status, acknowledge, message, note, block, step_aside, grant, revoke, enroll, activate, deactivate, dispose_request, dispose, reminder — spec enum was illustrative — cost if wrong: add a CHECK later.
+- lists live in worker/src/tipline/lists.ts and src/data/tipline.ts; a root test asserts they are equal (reads both files) — two packages, no shared module path — cost if wrong: one test.
+- T3 "stores only ciphertext" test becomes: unknown body fields (e.g. `plaintext`, `report.text`) are rejected 400, and the report row equals the submitted ciphertext bytes — gives the test teeth — cost: none.
+- HKDF salt = empty (zero-length) — fresh ephemeral ECDH secret per wrap makes a salt unnecessary; info string binds case+recipient — cost if wrong: version bump v2 info string.
+- Minor 2 (iteration override) kept test-only — only tests call it; cost if wrong: weak blobs if misused, caught by review.
+- Minor 5 (toB64 speed) parked for Task 8 to watch with 10 MB files. Minor 7 (`open` name) → later tasks import as `{ open as openSealed }`.
+- Task 2: implementer DONE_WITH_CONCERNS f53dbe8 (396/396). Rulings: column-name test matches whole snake_case words (brief regex over-matched recipient_fingerprint/relationship) — accepted; EVENT_KINDS exported from worker/src/tipline/env.ts; GET /_ping kept as gated liveness probe; gate runs before CORS (preflight 404 when off) — accepted.
+- tip_reporter_keys keeps plan columns (wrapped_priv, wrap_salt, auth_salt, auth_hash NOT NULL, failed_attempts, locked_until); spec's salt/verifier/verifier_salt dropped — one set avoids two meanings — sent back to implementer before review.
+- re-enrolment inserts a new tip_members row, old row inactive; partial unique index on lower(username) WHERE status <> 'inactive' — keeps per-key audit history — cost if wrong: one migration edit.
+- tip_members gains display_name (watermark name) and display_role (from invite), both NOT NULL — Task 5/6 need them.
+- CORS opened to PUT/DELETE + x-upload-token/x-iv now; origin check on all non-GET/OPTIONS methods — Tasks 3/6 need it.
+- HEAD also requires site Origin — no HEAD routes exist; harmless. Task 2 fix round 1: 2988edc, 400/400; scoped re-review dispatched.
+- tip_members gains nullable alert_email (personal address for no-content alerts) — spec 9 emails "each active key holder's personal address" but 8.1 had no column — edit 0001 in place.
+- Task 3: implementer DONE_WITH_CONCERNS bd6e3f3 (412/412). Rulings:
+- client chooses caseId (UUID v4) because HKDF info binds caseId before submit; server validates format, 409 case-exists on reuse — required by the crypto design — cost if wrong: none (UUID collision negligible).
+- wrapped_ck / wrapped_priv stored as "<iv>.<ct>" base64url text; auth_hash hex SHA-256; sha256Hex exported from intake.ts for Task 4 — accepted.
+- recipient role label = tip_members.display_role — accepted.
+- R2-put-then-D1-fail orphan file accepted for now; reviewer to judge ordering.
+- worker `~` alias + tsconfig paths to import src/lib from worker tests — accepted (Task 10 needs it).
+- lists equality test (worker lists.ts vs src/data/tipline.ts) owned by Task 8.
+- Task 3 fix round 1: 8a24b45 (421/421). Ruling: 409 via D1 error-text match accepted (falls back to 500 if wording changes, still safe). Scoped re-review dispatched.
+- Task 4: implementer DONE_WITH_CONCERNS 187c0cf (429/429). Rulings:
+- reply body cap should match the report cap (512 KB body) — consistency; sent with review fixes.
+- replies after closure allowed — reporter may add facts; committee can reopen — cost: none.
+- salts fixed at 16 bytes — accepted. 423-vs-401 existence signal after 10 failures accepted (per lockout ruling; 66-bit phrase).
+- reply files reuse PUT /reports/:caseId/files/:slot with message_id from token; 10 MB per report and per reply — accepted.
+- uniform guard table tip_followup_guards keyed HMAC("guard|"+code) for known AND unknown codes — removes the 423 existence signal (supersedes earlier acceptance) — cost: one table.
+- per-case caps: 30 reporter replies, 50 MB files total per case — storage-exhaustion guard — cost if too low: committee can request more via a new report.
+- upload route refuses disposed cases.
+- Task 5: implementer DONE_WITH_CONCERNS 4fc17ad (455/455). Rulings:
+- bootstrap invite auto-activates only while no ethics key is active — accepted (stops a leaked bootstrap invite from adding a reader later).
+- refuse deactivating the last active ethics member (409 last-key-holder) — accepted; whole-committee change goes through vault recovery.
+- own HMAC signer in tipline/auth.ts (UUID ids) same token format — accepted.
+- invites bound to username (+ optional replaces_member_id); re-enrolment swaps old→new only at activation (never fewer key holders); bootstrap auto-activates only with zero active ethics.
+- enrol refuses vault/known fingerprints; activation plain INSERT.
+- deactivate guarded inside the UPDATE (last-key-holder + actor still active ethics); key delete conditional.
+- GET /members drops username; invite event kind added; session secret ≥ 32 chars; enroll rate-limited.
+- Task 5 fix round 1: 03487e5 (460/460). Ruling: GET /members keeps `pub` (public; activating browser needs it). EVENT_KINDS now include `invite` (constraints file updated). Bootstrap needs chair username arg. Scoped re-review (opus) dispatched.
+- Task 6: implementer DONE_WITH_CONCERNS 536a337 (471/471). Rulings:
+- status gains 'reported' (sets reported_to_board_at); POST /cases/:id/messages with {final:true} sets feedback_at once. Fixes the always-overdue flags.
+- when a replacement key is activated, copy live blocks (and grants for audit) from the replaced member row to the new one.
+- printCount on GET /cases accepted (spec 8.3). Event detail (member ids, print token) visible to committee viewers — accepted, committee-internal.
+- step-aside does not remove access (procedural); the two-member block is the access control.
+- Task 6 fix round 1: 0359fdc (479/479). Ruling: an effective block never lapses when blockers leave; blocker validity checked at block time only — round 2 sent.
+- block targets may be active or pending (inactive refused) — pre-blocking new members before activation; safe with round-3 upsert. grantCase refuses effectively blocked audit targets.
+- Task 7: dispatched (opus, BASE d5f0882). Ruling: audit members with a grant may read and add notes; status/acknowledge/messages/dispose/offline are ethics-only; step-aside by any member with access (own).
+- Task 7: implementer DONE_WITH_CONCERNS 0fd13b7 (501/501). Rulings:
+- existing PMES cron kept; crons = ["0 18 * * *", "0 0 * * *"], scheduled() dispatches by controller.cron — accepted.
+- reopening a closed case clears closed_at; re-closing sets a new date; retention counts from last closing — accepted (status event records history).
+- a dispose_request counts only while its maker is still active ethics and < 7 days old — accepted.
+- upload-after-disposal race → add disposed check in intake file insert (in review fix round).
+- ARCHITECTURE.md tip line section (incl. cron) → Task 8 as planned.
+- GET /stats ethics-only, whole Manila calendar quarters only, excluding caller-blocked cases — matches the quarterly Board / yearly GA reporting in the policy.
+- reminder and reply alerts skip members blocked on that case.
+- offline entry writes event kind `logged` (detail = channel); EVENT_KINDS += logged.
+- Task 7 fix round 1: 827cdfd (506/506). Ruling: R2-first ordering accepted; a reopen in the ms between R2 delete and batch loses files of a ≥5-year-closed case — acceptable vs. unrecoverable orphan. (logged kind already added; other concerns ruled earlier.)
+- Task 7 fix round 1 re-review: Approved. Automated scan flagged R2-before-claim race (my earlier accepted residual). Ruling REVISED: claim-first disposal (guarded D1 claim deletes ciphertext/keys, keeps tip_files), then R2 + file rows, daily cron sweeps leftovers — no live-case file loss, no orphan. Fix round 2 sent (also disposed-upload → 404).
+- GET /recipients should return `kind` (member|vault) rather than the page inferring vault from its label — fix in review round.
+- recipients-stale retry resets Turnstile and waits ≤ 60 s for a new token — accepted.
+- Task 9: implementer DONE_WITH_CONCERNS 27e92ae (root 197/197, worker 508/508, check 0/0, build 21; local E2E in headless Chrome OK). Rulings pending review: opening-log noise from reloads/activation; single TIPLINE_LIVE gates both enrol and public form; blob: added to site-wide img/frame-src (needed: CSPs intersect); PUBLIC_COMMIT falls back to GITHUB_SHA — accepted; GET /cases/:id returns block votes + grants, GET /members returns replacesMemberId — accepted.
+- split switches — TIPLINE_COMMITTEE_LIVE (committee pages) vs TIPLINE_LIVE (public); Worker refuses reports with 503 no-recipients until an active ethics member exists.
+- open events carry purpose detail (after-action|activation); openCount excludes after-action.
+- production end-to-end TEST case stays (closed) and the Ethics Committee footnotes it in that quarter's figures.
+- open purpose decided server-side (after-action only within 60 s of the member's own action on the case and once per action; activation only when a pending member exists); otherwise counted.
+- fix wave includes I1-I6, minors 4/5/8, T7 sweep per-case try/catch + cron comment, T6 grant INSERT re-check, runbook notes (Resend logs, D1 Time Travel window, lockout abuse note, cron-trigger limit, logging check), spec sync (4.2, 4.5, 7, 8.1, 12), e2e tightening (late member re-seal, plaintext sweep, 503 before first member, exact post-disposal status).
+- vault key = 24 BIP-39 words encoding the 32-byte private scalar (public key known from TIPLINE_VAULT_PUB, so JWK {d,x,y} can be rebuilt); offline recovery script re-seals vault-wrapped case keys to a member key and prints SQL — cost if wrong: recovery only exercised in tests until a real ceremony.
+- leave as is (can wait): T3 rate-limit order, T3 masked error, T5-2/3/4, lockout threshold (note only), blob: site-wide.
+- second Ethics member's invite is operator-issued (tipline-bootstrap.mjs --member, issued_by NULL) so a lone Chair can activate them under the issuer rule — the operator is already the trust root and fingerprints are posted — cost if wrong: one operator-made invite.
+- vault recovery --activate (Board-authorized, logged "vault-recovery") may activate without a second member — recovery is by definition the no-quorum case.
+- Activate button still shown to the invite issuer; Worker refuses with a clear message — acceptable UI wart.
