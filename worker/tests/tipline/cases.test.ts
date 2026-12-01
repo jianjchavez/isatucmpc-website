@@ -3,6 +3,7 @@ import { env } from 'cloudflare:test';
 import worker from '../../src/index';
 import { signMemberSession } from '../../src/tipline/auth';
 import { flags } from '../../src/tipline/cases';
+import { sha256Hex } from '../../src/tipline/intake';
 import {
   __setIterationsForTest, generateKeyPair, newContentKey, open as openSealed, seal, unwrapContentKey, wrapContentKey,
 } from '~/lib/tipline-crypto';
@@ -133,7 +134,28 @@ describe('case access is logged', () => {
     expect(printed.printToken).toMatch(/^[A-Za-z0-9_-]{22}$/);
     expect(printed.memberName).toBe(a.name);
     expect(Date.parse(printed.printedAt)).not.toBeNaN();
-    expect(await events(k.id, 'print')).toEqual([{ member_id: a.id, kind: 'print', detail: printed.printToken }]);
+    // Only the hash of the token is stored; the raw token goes once to the printer.
+    const hash = await sha256Hex(printed.printToken);
+    expect(await events(k.id, 'print')).toEqual([{ member_id: a.id, kind: 'print', detail: hash }]);
+    expect(JSON.stringify(await env.TIP_DB.prepare('SELECT * FROM tip_events').all())).not.toContain(printed.printToken);
+  });
+
+  it('print detail in the case log is shown only to the member who printed', async () => {
+    const [a, b] = [await member(), await member()];
+    const k = await makeCase([a, b]);
+    const { printToken } = await (await call('POST', `/cases/${k.id}/print`, a.token)).json<{ printToken: string }>();
+    const printOf = async (m: M) => (await (await call('GET', `/cases/${k.id}`, m.token)).json<any>()).events.find((e: any) => e.kind === 'print');
+    expect(await printOf(a)).toMatchObject({ memberName: a.name, detail: await sha256Hex(printToken) });
+    expect(await printOf(b)).toMatchObject({ memberName: a.name, detail: null });
+  });
+
+  it('HEAD on a case writes an open event and returns no body', async () => {
+    const a = await member();
+    const k = await makeCase([a]);
+    const res = await call('HEAD', `/cases/${k.id}`, a.token);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe('');
+    expect(await events(k.id, 'open')).toHaveLength(1);
   });
 
   it('events list on the case shows every open with member and time', async () => {
@@ -192,6 +214,68 @@ describe('blocks', () => {
     expect((await events(k.id, 'block')).map(e => e.member_id)).toEqual([a.id, b.id]);
   });
 
+  it('a third blocker is refused and writes no event', async () => {
+    const [a, b, c3, t] = [await member(), await member(), await member(), await member()];
+    const k = await makeCase([a, b, c3, t]);
+    await call('POST', `/cases/${k.id}/block`, a.token, { memberId: t.id });
+    await call('POST', `/cases/${k.id}/block`, b.token, { memberId: t.id });
+    expect((await call('POST', `/cases/${k.id}/block`, c3.token, { memberId: t.id })).status).toBe(409);
+    expect((await events(k.id, 'block')).map(e => e.member_id)).toEqual([a.id, b.id]);
+  });
+
+  it('a blocker who is not an active Ethics member does not count', async () => {
+    const [a, b, t, x] = [await member(), await member(), await member(), await member('audit')];
+    const k = await makeCase([a, b, t]);
+    // Recorded by an Audit member (only possible by direct write): not effective.
+    await env.TIP_DB.prepare('INSERT INTO tip_blocks (case_id, member_id, blocked_by_1, blocked_by_2, created_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(k.id, t.id, a.id, x.id, new Date().toISOString()).run();
+    expect(await listIds(t)).toEqual([k.id]);
+    // Two Ethics blockers: effective; one of them leaves the committee: no longer effective.
+    await env.TIP_DB.prepare('UPDATE tip_blocks SET blocked_by_2 = ? WHERE case_id = ?').bind(b.id, k.id).run();
+    expect(await listIds(t)).toEqual([]);
+    await env.TIP_DB.prepare("UPDATE tip_members SET status = 'inactive' WHERE id = ?").bind(b.id).run();
+    expect(await listIds(t)).toEqual([k.id]);
+  });
+
+  it('blocks follow the member across re-enrolment', async () => {
+    const [a, b, t] = [await member(), await member(), await member()];
+    const k1 = await makeCase([a, b, t]);
+    const k2 = await makeCase([a, b, t]);
+    await call('POST', `/cases/${k1.id}/block`, a.token, { memberId: t.id });
+    await call('POST', `/cases/${k1.id}/block`, b.token, { memberId: t.id });
+    // t re-enrols with a new key; a activates it, re-sealing only the cases t may still see.
+    const kp = await generateKeyPair();
+    const newId = crypto.randomUUID();
+    const old = await env.TIP_DB.prepare('SELECT username FROM tip_members WHERE id = ?').bind(t.id).first<{ username: string }>();
+    await env.TIP_DB.prepare(`INSERT INTO tip_members (id, username, display_name, display_role, role, pub_key, fingerprint, status, replaces_member_id)
+      VALUES (?, ?, 'New key', 'ethics member', 'ethics', ?, ?, 'pending', ?)`).bind(newId, old!.username, kp.pub, kp.fingerprint, t.id).run();
+    const keyFor = async (kase: { id: string; ck: string }) => ({ caseId: kase.id, wrapped: await wrapContentKey(kase.ck, kase.id, kp) });
+    // A key for the blocked case is not wanted.
+    let res = await call('POST', `/members/${newId}/activate`, a.token, { keys: [await keyFor(k1), await keyFor(k2)] });
+    expect(res.status).toBe(409);
+    res = await call('POST', `/members/${newId}/activate`, a.token, { keys: [await keyFor(k2)] });
+    expect(res.status, await res.clone().text()).toBe(200);
+    const nt = { id: newId, kp, name: 'New key', token: await signMemberSession(newId, Date.now(), SECRET) };
+    expect(await listIds(nt)).toEqual([k2.id]);
+    expect((await call('GET', `/cases/${k1.id}`, nt.token)).status).toBe(403);
+    expect(await env.TIP_DB.prepare('SELECT 1 FROM tip_case_keys WHERE case_id = ? AND recipient_fingerprint = ?').bind(k1.id, kp.fingerprint).first()).toBeNull();
+  });
+
+  it('a re-enrolled blocker keeps their block in force', async () => {
+    const [a, b, t] = [await member(), await member(), await member()];
+    const k = await makeCase([a, b, t]);
+    await call('POST', `/cases/${k.id}/block`, a.token, { memberId: t.id });
+    await call('POST', `/cases/${k.id}/block`, b.token, { memberId: t.id });
+    const kp = await generateKeyPair();
+    const newId = crypto.randomUUID();
+    const old = await env.TIP_DB.prepare('SELECT username FROM tip_members WHERE id = ?').bind(a.id).first<{ username: string }>();
+    await env.TIP_DB.prepare(`INSERT INTO tip_members (id, username, display_name, display_role, role, pub_key, fingerprint, status, replaces_member_id)
+      VALUES (?, ?, 'New key', 'ethics member', 'ethics', ?, ?, 'pending', ?)`).bind(newId, old!.username, kp.pub, kp.fingerprint, a.id).run();
+    const res = await call('POST', `/members/${newId}/activate`, b.token, { keys: [{ caseId: k.id, wrapped: await wrapContentKey(k.ck, k.id, kp) }] });
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(await listIds(t)).toEqual([]);
+  });
+
   it('audit members cannot block', async () => {
     const [a, x] = [await member(), await member('audit')];
     const k = await makeCase([a]);
@@ -235,6 +319,19 @@ describe('Audit Committee grants', () => {
   });
 });
 
+describe('grants and blocks together', () => {
+  it('a granted Audit member who is also blocked is refused', async () => {
+    const [a, b, x] = [await member(), await member(), await member('audit')];
+    const k = await makeCase([a, b]);
+    expect((await call('POST', `/cases/${k.id}/grants`, a.token, { memberId: x.id, wrapped: await wrapContentKey(k.ck, k.id, x.kp) })).status).toBe(200);
+    expect((await call('GET', `/cases/${k.id}`, x.token)).status).toBe(200);
+    await call('POST', `/cases/${k.id}/block`, a.token, { memberId: x.id });
+    await call('POST', `/cases/${k.id}/block`, b.token, { memberId: x.id });
+    expect((await call('GET', `/cases/${k.id}`, x.token)).status).toBe(403);
+    expect(await listIds(x)).toEqual([]);
+  });
+});
+
 describe('flags', () => {
   const DAY = 86_400_000;
   const T0 = Date.parse('2026-01-10T02:00:00.000Z');
@@ -266,6 +363,18 @@ describe('flags', () => {
     expect(flags(row({ ...closed, disposed_at: '2026-03-02T00:00:00.000Z' }), new Date('2026-03-03T00:00:00.000Z'))).toEqual([]);
     // A closed case is never overdue for anything but disposal.
     expect(flags(row({ closed_at: at(1) }), now(200))).toEqual([]);
+  });
+
+  it('disposal is due the Manila day after closed day + retention years', () => {
+    const closed = (iso: string) => row({ acknowledged_at: at(1), feedback_at: at(2), closed_at: iso });
+    // Closed 2021-03-01 00:30 Manila (2021-02-28T16:30Z): due from Manila 2026-03-02.
+    const r = closed('2021-02-28T16:30:00.000Z');
+    expect(flags(r, new Date('2026-03-01T15:59:00.000Z'))).toEqual([]);
+    expect(flags(r, new Date('2026-03-01T16:00:00.000Z'))).toEqual(['disposal-due']);
+    // Closed on Feb 29: the anniversary in a non-leap year is Feb 28.
+    const leap = closed('2024-02-29T02:00:00.000Z');
+    expect(flags(leap, new Date('2029-02-28T15:59:00.000Z'))).toEqual([]);
+    expect(flags(leap, new Date('2029-02-28T16:00:00.000Z'))).toEqual(['disposal-due']);
   });
 
   it('counts Manila calendar days', () => {

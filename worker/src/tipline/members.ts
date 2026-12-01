@@ -6,6 +6,7 @@ import type { Context } from 'hono';
 import type { TiplineEnv } from './env';
 import { alertKeyChange } from './alerts';
 import { hashPassword, secretOk, signMemberSession, verifyPassword, type MC } from './auth';
+import { blockedSql } from './cases';
 import { b64, fingerprintOf, inBackground, iv, limited, salt, sha256Hex, shape, validKey } from './intake';
 
 type Env = TiplineEnv & { TIP_DB: D1Database; TIP_FILES: R2Bucket };
@@ -226,11 +227,16 @@ export async function activate(c: MC) {
   if (!target) return c.json({ error: 'not-found' }, 404);
   if (target.status !== 'pending' || !target.fingerprint) return c.json({ error: 'not-pending' }, 409);
   const fp = target.fingerprint;
+  // Blocks follow the person: a re-enrolled key gets no content key for a case the old key is blocked from.
+  const replaced = target.replaces_member_id;
+  const notBlocked = replaced ? ` AND NOT ${blockedSql('tc.id', '?')}` : '';
+  const notBlockedArgs = replaced ? [replaced] : [];
 
   if (target.role === 'audit') {
     if (keys.length) return c.json({ error: 'audit-takes-no-keys' }, 400);
   } else {
-    const { results } = await db.prepare('SELECT id FROM tip_cases WHERE disposed_at IS NULL').all<{ id: string }>();
+    const { results } = await db.prepare(`SELECT id FROM tip_cases tc WHERE disposed_at IS NULL${notBlocked}`)
+      .bind(...notBlockedArgs).all<{ id: string }>();
     const open = new Set(results.map(r => r.id));
     const seen = new Set<string>();
     for (const k of keys) {
@@ -242,14 +248,14 @@ export async function activate(c: MC) {
 
   const now = new Date().toISOString();
   // Re-checked inside the batch (one transaction): the target is still pending, the actor is still an
-  // active Ethics member and, for an Ethics target, every open case now holds a key for it.
+  // active Ethics member and, for an Ethics target, every open case it is not blocked from now holds a key for it.
   const ok = `EXISTS (SELECT 1 FROM tip_members t WHERE t.id = ? AND t.status = 'pending')
     AND EXISTS (SELECT 1 FROM tip_members a WHERE a.id = ? AND a.status = 'active' AND a.role = 'ethics')`
     + (target.role === 'ethics'
-      ? ` AND NOT EXISTS (SELECT 1 FROM tip_cases tc WHERE tc.disposed_at IS NULL AND NOT EXISTS (
+      ? ` AND NOT EXISTS (SELECT 1 FROM tip_cases tc WHERE tc.disposed_at IS NULL${notBlocked} AND NOT EXISTS (
           SELECT 1 FROM tip_case_keys k WHERE k.case_id = tc.id AND k.recipient_fingerprint = ?))`
       : '');
-  const okArgs = target.role === 'ethics' ? [targetId, actor.id, fp] : [targetId, actor.id];
+  const okArgs = target.role === 'ethics' ? [targetId, actor.id, ...notBlockedArgs, fp] : [targetId, actor.id];
   const retired = target.replaces_member_id ? await getMember(db, target.replaces_member_id) : null;
   const retire = retired && retired.status !== 'inactive' ? retired : null;
 
@@ -271,6 +277,18 @@ export async function activate(c: MC) {
       WHERE EXISTS (SELECT 1 FROM tip_members WHERE id = ? AND status = 'active' AND activated_by = ? AND activated_at = ?)`)
       .bind(actor.id, now, `${targetId} ${fp}`, targetId, actor.id, now),
   );
+  if (replaced) {
+    // Only if the activation happened: blocks on the old key now also hold the new one, and blocks the old
+    // key recorded stay in force under the new id.
+    const happened = "EXISTS (SELECT 1 FROM tip_members WHERE id = ? AND status = 'active' AND activated_by = ? AND activated_at = ?)";
+    statements.push(
+      db.prepare(`INSERT OR IGNORE INTO tip_blocks (case_id, member_id, blocked_by_1, blocked_by_2, created_at)
+        SELECT case_id, ?, blocked_by_1, blocked_by_2, created_at FROM tip_blocks WHERE member_id = ? AND ${happened}`)
+        .bind(targetId, replaced, targetId, actor.id, now),
+      db.prepare(`UPDATE tip_blocks SET blocked_by_1 = ? WHERE blocked_by_1 = ? AND ${happened}`).bind(targetId, replaced, targetId, actor.id, now),
+      db.prepare(`UPDATE tip_blocks SET blocked_by_2 = ? WHERE blocked_by_2 = ? AND ${happened}`).bind(targetId, replaced, targetId, actor.id, now),
+    );
+  }
   let results: D1Result[];
   try {
     results = await db.batch(statements);

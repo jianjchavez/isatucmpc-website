@@ -4,7 +4,7 @@
 // Never log a body, a header or the client address in this file.
 import type { EventKind } from './env';
 import type { MC } from './auth';
-import { b64, iv, shape } from './intake';
+import { b64, iv, sha256Hex, shape } from './intake';
 
 const DAY = 86_400_000;
 const MANILA = 8 * 3600_000;
@@ -17,19 +17,25 @@ export type FlagRow = {
 };
 
 /** Calendar days (Asia/Manila) from `iso` to `now`. */
-const daysSince = (iso: string, now: Date) =>
-  Math.floor((now.getTime() + MANILA) / DAY) - Math.floor((Date.parse(iso) + MANILA) / DAY);
+const manilaDay = (ms: number) => Math.floor((ms + MANILA) / DAY);
+const daysSince = (iso: string, now: Date) => manilaDay(now.getTime()) - manilaDay(Date.parse(iso));
+
+/** Manila day number of the anniversary `years` after `iso`'s Manila date; Feb 29 falls back to Feb 28. */
+function anniversaryDay(iso: string, years: number): number {
+  const d = new Date(Date.parse(iso) + MANILA);
+  const y = d.getUTCFullYear() + years;
+  const m = d.getUTCMonth();
+  const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  const day = m === 1 && d.getUTCDate() === 29 && !leap ? 28 : d.getUTCDate();
+  return Date.UTC(y, m, day) / DAY;
+}
 
 /** Deadline flags (policy deadlines in calendar days): acknowledge 7 and assess 14 from receipt, investigate 60
  *  from opening the investigation (ends at the report to the Board), feedback 90 from acknowledgment; a closed
  *  case is only ever due for disposal, `retentionYears` after closing. Pure; reused by stats. */
 export function flags(r: FlagRow, now: Date, retentionYears = 5): Flag[] {
   if (r.disposed_at) return [];
-  if (r.closed_at) {
-    const due = new Date(r.closed_at);
-    due.setUTCFullYear(due.getUTCFullYear() + retentionYears);
-    return now > due ? ['disposal-due'] : [];
-  }
+  if (r.closed_at) return manilaDay(now.getTime()) > anniversaryDay(r.closed_at, retentionYears) ? ['disposal-due'] : [];
   const out: Flag[] = [];
   if (!r.acknowledged_at && daysSince(r.received_at, now) > 7) out.push('ack-overdue');
   if (!r.assessed_at && !r.opened_investigation_at && daysSince(r.received_at, now) > 14) out.push('assess-overdue');
@@ -43,12 +49,14 @@ const retention = (c: MC) => {
   return Number.isFinite(n) && n > 0 ? n : 5;
 };
 
-// A block counts only when two distinct Ethics members, neither of them the target, recorded it.
-const BLOCKED = `EXISTS (SELECT 1 FROM tip_blocks b
-  JOIN tip_members b1 ON b1.id = b.blocked_by_1 AND b1.role = 'ethics'
-  JOIN tip_members b2 ON b2.id = b.blocked_by_2 AND b2.role = 'ethics'
-  WHERE b.case_id = c.id AND b.member_id = ?1 AND b.blocked_by_1 <> b.blocked_by_2
+/** SQL: member `member` is blocked from case `caseCol`. A block counts only while two distinct active Ethics
+ *  members, neither of them the target, have recorded it (spec 7). Reused by activation (members.ts). */
+export const blockedSql = (caseCol: string, member: string) => `EXISTS (SELECT 1 FROM tip_blocks b
+  JOIN tip_members b1 ON b1.id = b.blocked_by_1 AND b1.role = 'ethics' AND b1.status = 'active'
+  JOIN tip_members b2 ON b2.id = b.blocked_by_2 AND b2.role = 'ethics' AND b2.status = 'active'
+  WHERE b.case_id = ${caseCol} AND b.member_id = ${member} AND b.blocked_by_1 <> b.blocked_by_2
     AND b.blocked_by_1 <> b.member_id AND b.blocked_by_2 <> b.member_id)`;
+const BLOCKED = blockedSql('c.id', '?1');
 const GRANTED = 'EXISTS (SELECT 1 FROM tip_grants g WHERE g.case_id = c.id AND g.member_id = ?1 AND g.revoked_at IS NULL)';
 /** Cases this member may see; binds ?1 = member id. */
 const visible = (c: MC) => `c.disposed_at IS NULL AND NOT ${BLOCKED}${c.var.member.role === 'audit' ? ` AND ${GRANTED}` : ''}`;
@@ -112,7 +120,7 @@ export async function getCase(c: MC) {
   await logEvent(db, id, me, 'open', null, new Date().toISOString()).run();
 
   const [kase, key, files, messages, notes, asides, events] = await Promise.all([
-    db.prepare('SELECT report_ct, report_iv FROM tip_cases WHERE id = ?').bind(id).first<{ report_ct: string | null; report_iv: string | null }>(),
+    db.prepare('SELECT report_ct, report_iv FROM tip_cases WHERE id = ? AND disposed_at IS NULL').bind(id).first<{ report_ct: string | null; report_iv: string | null }>(),
     db.prepare(`SELECT k.recipient_fingerprint, k.wrapped_ck, k.eph_pub FROM tip_case_keys k JOIN tip_members m ON m.fingerprint = k.recipient_fingerprint
       WHERE k.case_id = ? AND m.id = ? AND k.recipient_kind = 'member'`).bind(id, me)
       .first<{ recipient_fingerprint: string; wrapped_ck: string; eph_pub: string }>(),
@@ -124,8 +132,8 @@ export async function getCase(c: MC) {
       .all<{ id: string; member_id: string; created_at: string; body_ct: string; iv: string }>(),
     db.prepare('SELECT member_id, created_at, reason_ct, iv FROM tip_step_asides WHERE case_id = ? ORDER BY created_at, rowid').bind(id)
       .all<{ member_id: string; created_at: string; reason_ct: string | null; iv: string | null }>(),
-    db.prepare(`SELECT e.kind, m.display_name, e.at, e.detail FROM tip_events e LEFT JOIN tip_members m ON m.id = e.member_id
-      WHERE e.case_id = ? ORDER BY e.id DESC`).bind(id).all<{ kind: string; display_name: string | null; at: string; detail: string | null }>(),
+    db.prepare(`SELECT e.kind, e.member_id, m.display_name, e.at, e.detail FROM tip_events e LEFT JOIN tip_members m ON m.id = e.member_id
+      WHERE e.case_id = ? ORDER BY e.id DESC`).bind(id).all<{ kind: string; member_id: string | null; display_name: string | null; at: string; detail: string | null }>(),
   ]);
   c.header('Cache-Control', 'no-store');
   return c.json({
@@ -137,7 +145,10 @@ export async function getCase(c: MC) {
     stepAsides: asides.results.map(s => ({
       memberId: s.member_id, createdAt: s.created_at, reason: s.reason_ct && s.iv ? { iv: s.iv, ct: s.reason_ct } : null,
     })),
-    events: events.results.map(e => ({ kind: e.kind, memberName: e.display_name, at: e.at, detail: e.detail })),
+    // A print token (hashed) is shown only to the member who printed.
+    events: events.results.map(e => ({
+      kind: e.kind, memberName: e.display_name, at: e.at, detail: e.kind === 'print' && e.member_id !== me ? null : e.detail,
+    })),
   });
 }
 
@@ -161,7 +172,8 @@ export async function printCase(c: MC) {
   if (id instanceof Response) return id;
   const printToken = randomB64(16);
   const printedAt = new Date().toISOString();
-  await logEvent(c.env.TIP_DB!, id, c.var.member.id, 'print', printToken, printedAt).run();
+  // Only the hash is stored; the raw token goes once to the printer, whose watermark carries it.
+  await logEvent(c.env.TIP_DB!, id, c.var.member.id, 'print', await sha256Hex(printToken), printedAt).run();
   return c.json({ printToken, printedAt, memberName: c.var.member.displayName });
 }
 
@@ -241,11 +253,15 @@ export async function blockMember(c: MC) {
   if (!target) return c.json({ error: 'not-found' }, 404);
   const db = c.env.TIP_DB!;
   const now = new Date().toISOString();
-  const res = await db.prepare(`INSERT INTO tip_blocks (case_id, member_id, blocked_by_1, created_at) VALUES (?, ?, ?, ?)
-    ON CONFLICT (case_id, member_id) DO UPDATE SET blocked_by_2 = excluded.blocked_by_1
-    WHERE tip_blocks.blocked_by_2 IS NULL AND tip_blocks.blocked_by_1 <> excluded.blocked_by_1`).bind(id, target.id, me, now).run();
+  // One transaction; the event is written only if the upsert changed a row (changes() of the previous statement).
+  const [res] = await db.batch([
+    db.prepare(`INSERT INTO tip_blocks (case_id, member_id, blocked_by_1, created_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT (case_id, member_id) DO UPDATE SET blocked_by_2 = excluded.blocked_by_1
+      WHERE tip_blocks.blocked_by_2 IS NULL AND tip_blocks.blocked_by_1 <> excluded.blocked_by_1`).bind(id, target.id, me, now),
+    db.prepare("INSERT INTO tip_events (case_id, member_id, kind, at, detail) SELECT ?, ?, 'block', ?, ? WHERE changes() > 0")
+      .bind(id, me, now, target.id),
+  ]);
   if (!res.meta.changes) return c.json({ error: 'already-recorded' }, 409);
-  await logEvent(db, id, me, 'block', target.id, now).run();
   const effective = !!(await db.prepare(`SELECT 1 FROM tip_cases c WHERE c.id = ?2 AND ${BLOCKED}`).bind(target.id, id).first());
   return c.json({ effective });
 }
