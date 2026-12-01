@@ -232,3 +232,42 @@ describe('committee viewer behavior (source)', () => {
     expect(app).toMatch(/onButtonError\(e => handleActionError\(e, msg => say\(err, msg, false\), lockNow\)\)/);
   });
 });
+
+describe('fix round 2: no autofill of report or case text; 401 locks everywhere', () => {
+  const files = ['TiplineReportForm', 'TiplineFollowUp', 'EthicsViewer', 'EthicsEnroll'].map(n => [n, readFileSync(`src/components/${n}.astro`, 'utf8')] as const);
+  it('every tip line and viewer form has autocomplete="off" except the committee sign-in form', () => {
+    let n = 0;
+    for (const [f, src] of files) {
+      for (const m of src.matchAll(/<form\b[^>]*>/g)) {
+        n++;
+        if (m[0].includes('id="ev-signin"')) expect(m[0], f).not.toContain('autocomplete="off"');
+        else expect(m[0], `${f}: ${m[0].slice(0, 30)}`).toContain('autocomplete="off"');
+      }
+    }
+    expect(n).toBe(9);
+  });
+  it('the enrol page lets a password manager see only the username and the new sign-in password', () => {
+    const src = files[3][1];
+    for (const m of src.matchAll(/<input\b[^>]*>/g)) {
+      const ac = m[0].match(/autocomplete="([^"]*)"/)?.[1];
+      expect(['off', 'username', 'new-password'], m[0]).toContain(ac);
+      if (ac === 'new-password') expect(m[0]).toContain('type="password"');
+    }
+  });
+  it('textareas the viewer builds (reply, note, reasons) are autocomplete off', () => {
+    expect(readFileSync('src/components/tipline-viewer-dom.ts', 'utf8')).toMatch(/el\('textarea'[^\n]*autocomplete: 'off'/);
+  });
+  it('wipeScreen also resets the offline form and its file input', () => {
+    const app = readFileSync('src/components/tipline-viewer-app.ts', 'utf8');
+    const wipe = app.slice(app.indexOf('function wipeScreen'), app.indexOf('function lockNow'));
+    expect(wipe).toMatch(/\$<HTMLFormElement>\('ev-offline'\)\.reset\(\)/);
+    expect(wipe).toMatch(/\$<HTMLInputElement>\('ev-off-files'\)\.value = ''/);
+  });
+  it('admin handlers with their own catch send a 401 to the shared handler (which locks)', () => {
+    const admin = readFileSync('src/components/tipline-viewer-admin.ts', 'utf8');
+    const catches = [...admin.matchAll(/catch \(e\) \{\s*([^\n]*)/g)].map(m => m[1]);
+    expect(catches.length).toBeGreaterThanOrEqual(5);
+    for (const c of catches) expect(c).toMatch(/^failed\(/);
+    expect(admin).toMatch(/const failed = [\s\S]{0,200}status === 401[\s\S]{0,80}actionError\(e\)/);
+  });
+});

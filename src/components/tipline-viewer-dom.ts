@@ -29,6 +29,8 @@ const BTN = {
 let buttonError: (e: unknown) => void = () => {};
 /** Where a failed button action goes (the viewer shows it in #ev-error, or locks on 401). */
 export function onButtonError(handler: (e: unknown) => void): void { buttonError = handler; }
+/** For handlers with their own catch: hand the error to the same place (a 401 locks the viewer). */
+export const actionError = (e: unknown): void => buttonError(e);
 
 export function button(text: string, onClick: (b: HTMLButtonElement) => unknown, variant: keyof typeof BTN = 'outline'): HTMLButtonElement {
   const b = el('button', { className: BTN[variant], text, attrs: { type: 'button' } });
@@ -41,7 +43,7 @@ export function button(text: string, onClick: (b: HTMLButtonElement) => unknown,
 
 export const textarea = (label: string, rows = 4) => {
   const id = `ev-ta-${Math.random().toString(36).slice(2)}`;
-  const ta = el('textarea', { className: 'w-full border-2 border-rule focus:border-navy rounded-md px-3 py-2 text-sm', attrs: { id, rows: String(rows) } });
+  const ta = el('textarea', { className: 'w-full border-2 border-rule focus:border-navy rounded-md px-3 py-2 text-sm', attrs: { id, rows: String(rows), autocomplete: 'off' } });
   return { ta, wrap: el('div', {}, el('label', { className: 'block text-xs font-display font-bold text-navy uppercase tracking-wider mb-1', text: label, attrs: { for: id } }), ta) };
 };
 

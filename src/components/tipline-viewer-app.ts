@@ -19,6 +19,9 @@ function wipeScreen(): void {
   closeCase();
   clearSheet();
   for (const id of ['ev-case', 'ev-list', 'ev-offline-out', 'ev-invite-out', 'ev-members-list', 'ev-figures-out']) $(id).replaceChildren();
+  $<HTMLFormElement>('ev-offline').reset();
+  $<HTMLInputElement>('ev-off-files').value = '';
+  $<HTMLFormElement>('ev-invite').reset();
   $('ev-app').hidden = true;
 }
 

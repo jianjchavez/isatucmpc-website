@@ -30,7 +30,7 @@ const offlineText: [string, string, number][] = [
     <p class="mt-3 text-sm">This key (<span id="ev-pending-fp" class="font-mono font-bold"></span>) sees no cases until another active Ethics Committee member confirms its fingerprint aloud and activates it.</p>
   </div>
 
-  <form id="ev-unlock" method="dialog" class={`${card} max-w-md space-y-4`} novalidate hidden>
+  <form id="ev-unlock" method="dialog" autocomplete="off" class={`${card} max-w-md space-y-4`} novalidate hidden>
     <h1 class="text-2xl">Unlock your key</h1>
     <div>
       <label for="ev-passphrase" class={label}>Key passphrase</label>
@@ -59,7 +59,7 @@ const offlineText: [string, string, number][] = [
     <section id="ev-view-members" class={`${card} space-y-6`} hidden>
       <h2 class="text-2xl">Key holders</h2>
       <div id="ev-members-list"></div>
-      <form id="ev-invite" method="dialog" class="space-y-3 border-t border-rule pt-4" novalidate>
+      <form id="ev-invite" method="dialog" autocomplete="off" class="space-y-3 border-t border-rule pt-4" novalidate>
         <h3 class="text-lg">Invite a key holder</h3>
         <div class="grid sm:grid-cols-2 gap-3">
           <div><label for="ev-inv-role" class={label}>Committee</label>
@@ -76,7 +76,7 @@ const offlineText: [string, string, number][] = [
     <section id="ev-view-offline" class={card} hidden>
       <h2 class="text-2xl">Log an offline report</h2>
       <p class="mt-2 text-sm text-slate">For a drop-box letter, an email, a call or a visit. It is sealed in this browser the same way as the online form; the logging member is recorded.</p>
-      <form id="ev-offline" method="dialog" class="mt-4 space-y-4" novalidate>
+      <form id="ev-offline" method="dialog" autocomplete="off" class="mt-4 space-y-4" novalidate>
         <div class="grid sm:grid-cols-3 gap-3">
           <div><label for="ev-off-channel" class={label}>Channel</label>
             <select id="ev-off-channel" name="channel" class={input}>
@@ -106,7 +106,7 @@ const offlineText: [string, string, number][] = [
     <section id="ev-view-figures" class={card} hidden>
       <h2 class="text-2xl">Quarterly figures</h2>
       <p class="mt-2 text-sm text-slate">Counts for the Board and the General Assembly. Whole calendar quarters only; no names and no content.</p>
-      <form id="ev-figures" method="dialog" class="mt-4 flex flex-wrap gap-3 items-end" novalidate>
+      <form id="ev-figures" method="dialog" autocomplete="off" class="mt-4 flex flex-wrap gap-3 items-end" novalidate>
         <div><label for="ev-fig-year" class={label}>Year</label><select id="ev-fig-year" name="year" class={input}></select></div>
         <div><label for="ev-fig-from" class={label}>From</label>
           <select id="ev-fig-from" name="fromQ" class={input}>{[1, 2, 3, 4].map(q => <option value={q}>Q{q}</option>)}</select></div>

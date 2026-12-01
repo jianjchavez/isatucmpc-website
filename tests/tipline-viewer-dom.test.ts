@@ -13,3 +13,14 @@ describe('viewer buttons', () => {
     expect(b.disabled).toBe(false);
   });
 });
+
+describe('actionError', () => {
+  it('passes an error from a handler with its own catch to the shared handler', async () => {
+    const { actionError } = await import('~/components/tipline-viewer-dom');
+    const seen = vi.fn();
+    onButtonError(seen);
+    const e = Object.assign(new Error('x'), { status: 401 });
+    actionError(e);
+    expect(seen).toHaveBeenCalledWith(e);
+  });
+});

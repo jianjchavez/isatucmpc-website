@@ -259,6 +259,19 @@ describe('offline entry', () => {
     };
   }
 
+  it('offline report answers 503 no-recipients when no Ethics key is active as a recipient', async () => {
+    // The caller passes the Ethics guard, but holds no key on the recipient list (no fingerprint), and no other
+    // Ethics key is active: only the vault would receive it, which the Worker refuses.
+    await env.TIP_DB.prepare("UPDATE tip_members SET status = 'inactive' WHERE role = 'ethics'").run();
+    const a = await member();
+    await env.TIP_DB.prepare('UPDATE tip_members SET fingerprint = NULL WHERE id = ?').bind(a.id).run();
+    const body = await offlineBody('drop-box');
+    const res = await call('POST', '/cases/offline', a.token, body);
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'no-recipients' });
+    expect((await env.TIP_DB.prepare('SELECT COUNT(*) AS n FROM tip_cases').first<{ n: number }>())!.n).toBe(0);
+  });
+
   it('offline report needs an active ethics member and records channel and logger', async () => {
     const a = await member('ethics', 'member-a@example.com');
     const b = await member();

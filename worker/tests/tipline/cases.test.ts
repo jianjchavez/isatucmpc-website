@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:test';
 import worker from '../../src/index';
 import { signMemberSession } from '../../src/tipline/auth';
@@ -117,18 +117,42 @@ describe('case access is logged', () => {
     expect(body.stepAsides).toEqual([]);
   });
 
-  it('an open may carry a whitelisted purpose; after-action opens are logged but not counted as openings', async () => {
+  it('the server decides the open purpose; a claimed purpose without its condition is a normal, counted open', async () => {
     const a = await member();
     const k = await makeCase([a]);
-    expect((await call('GET', `/cases/${k.id}`, a.token)).status).toBe(200);
-    expect((await call('GET', `/cases/${k.id}?purpose=after-action`, a.token)).status).toBe(200);
-    expect((await call('GET', `/cases/${k.id}?purpose=activation`, a.token)).status).toBe(200);
-    expect((await call('GET', `/cases/${k.id}?purpose=<script>`, a.token)).status).toBe(200);
-    expect((await events(k.id, 'open')).map(e => e.detail)).toEqual([null, 'after-action', 'activation', null]);
-    const { cases } = await (await call('GET', '/cases', a.token)).json<{ cases: { openCount: number }[] }>();
-    expect(cases[0].openCount).toBe(3);
-    const view = await (await call('GET', `/cases/${k.id}`, a.token)).json<any>();
-    expect(view.events.filter((e: any) => e.kind === 'open').map((e: any) => e.detail)).toEqual([null, null, 'activation', 'after-action', null]);
+    const open = (q = '') => call('GET', `/cases/${k.id}${q}`, a.token);
+    const opens = async () => (await events(k.id, 'open')).map(e => e.detail);
+    const count = async () => (await (await call('GET', '/cases', a.token)).json<{ cases: { openCount: number }[] }>()).cases[0].openCount;
+
+    // No recent action: after-action is ignored and the open is counted.
+    expect((await open('?purpose=after-action')).status).toBe(200);
+    expect(await opens()).toEqual([null]);
+    // Right after one action: the first reload is after-action (not counted); a second one is a normal open.
+    expect((await call('POST', `/cases/${k.id}/status`, a.token, { status: 'assessment' })).status).toBe(200);
+    await open('?purpose=after-action');
+    await open('?purpose=after-action');
+    expect(await opens()).toEqual([null, 'after-action', null]);
+    expect(await count()).toBe(2);
+    // An action more than 60 seconds old does not qualify.
+    expect((await call('POST', `/cases/${k.id}/status`, a.token, { status: 'investigation' })).status).toBe(200);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 61_000);
+    try { await open('?purpose=after-action'); } finally { vi.useRealTimers(); }
+    expect((await opens()).at(-1)).toBeNull();
+
+    // Activation: only while some member is pending; unknown purposes are ignored.
+    await open('?purpose=activation');
+    await open('?purpose=<script>');
+    expect((await opens()).slice(-2)).toEqual([null, null]);
+    await env.TIP_DB.prepare(`INSERT INTO tip_members (id, username, display_name, display_role, role, pub_key, fingerprint, status)
+      VALUES (?, 'pendingone', 'Pending One', 'x', 'ethics', 'p', 'AAAA BBBB CCCC DDDD', 'pending')`).bind(crypto.randomUUID()).run();
+    await open('?purpose=activation');
+    expect((await opens()).at(-1)).toBe('activation');
+    // An audit member (granted) cannot label an open as activation.
+    const x = await member('audit');
+    expect((await call('POST', `/cases/${k.id}/grants`, a.token, { memberId: x.id, wrapped: await wrapContentKey(k.ck, k.id, x.kp) })).status).toBe(200);
+    expect((await call('GET', `/cases/${k.id}?purpose=activation`, x.token)).status).toBe(200);
+    expect((await opens()).at(-1)).toBeNull();
   });
 
   it('file_open and print are logged', async () => {

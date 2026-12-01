@@ -8,7 +8,8 @@ import { b64, iv, sha256Hex, shape } from './intake';
 
 const DAY = 86_400_000;
 const MANILA = 8 * 3600_000;
-const OPEN_PURPOSES = ['after-action', 'activation'];
+const AFTER_ACTION_KINDS = ['status', 'acknowledge', 'message', 'note', 'step_aside', 'block', 'grant', 'revoke', 'print'];
+const AFTER_ACTION_MS = 60_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export type Flag = 'ack-overdue' | 'assess-overdue' | 'investigate-overdue' | 'feedback-overdue' | 'disposal-due';
@@ -112,16 +113,31 @@ export async function listCases(c: MC) {
   });
 }
 
+/** The label for this open, decided here: the query only asks. `after-action` only when this member's latest event
+ *  on the case is one of their own state-changing actions under 60 s old (so nothing, not even an open, came after
+ *  it); `activation` only for an active Ethics member while some key is pending. Otherwise null, a counted open. */
+async function openPurpose(c: MC, db: D1Database, caseId: string): Promise<string | null> {
+  const asked = c.req.query('purpose');
+  const me = c.var.member;
+  if (asked === 'after-action') {
+    const last = await db.prepare('SELECT kind, at FROM tip_events WHERE case_id = ? AND member_id = ? ORDER BY id DESC LIMIT 1')
+      .bind(caseId, me.id).first<{ kind: string; at: string }>();
+    const ok = !!last && AFTER_ACTION_KINDS.includes(last.kind) && Date.now() - Date.parse(last.at) <= AFTER_ACTION_MS;
+    return ok ? 'after-action' : null;
+  }
+  if (asked === 'activation' && me.role === 'ethics' && me.status === 'active') {
+    return (await db.prepare("SELECT 1 FROM tip_members WHERE status = 'pending' LIMIT 1").first()) ? 'activation' : null;
+  }
+  return null;
+}
+
 /** GET /cases/:id: the `open` event is committed first; only then is anything read or served. */
 export async function getCase(c: MC) {
   const id = await access(c);
   if (id instanceof Response) return id;
   const db = c.env.TIP_DB!;
   const me = c.var.member.id;
-  // Optional purpose (whitelist; anything else is ignored): a reload after the member's own action, or an
-  // activating member re-sealing the case key. Every open is still logged; after-action opens are not counted.
-  const purpose = c.req.query('purpose');
-  await logEvent(db, id, me, 'open', purpose && OPEN_PURPOSES.includes(purpose) ? purpose : null, new Date().toISOString()).run();
+  await logEvent(db, id, me, 'open', await openPurpose(c, db, id), new Date().toISOString()).run();
 
   const [kase, key, files, messages, notes, asides, events, blocks, grants] = await Promise.all([
     db.prepare('SELECT report_ct, report_iv FROM tip_cases WHERE id = ? AND disposed_at IS NULL').bind(id).first<{ report_ct: string | null; report_iv: string | null }>(),

@@ -9,10 +9,14 @@ import { buildReportJson, statusLabel, validateReport, type ReportFields } from 
 import { prepareFiles, randomSalt, sealFiles, uploadFiles } from '~/components/tipline-client';
 import { channelLabel, quarterRange, rekeyCaseIds } from '~/components/tipline-viewer-logic';
 import { openCaseKey, rekeyForTarget } from '~/components/tipline-viewer-keys';
-import { $, button, el, facts, h3, say, statusBox } from '~/components/tipline-viewer-dom';
+import { $, actionError, button, el, facts, h3, say, statusBox } from '~/components/tipline-viewer-dom';
 import { api, loadMembers, session, type Member } from '~/components/tipline-viewer-session';
 import { printSheet } from '~/components/tipline-viewer-print';
 import type { CaseData, CaseRow } from '~/components/tipline-viewer-case';
+
+/** A failed call in a handler with its own catch: a 401 goes to the shared handler (locks), anything else shows here. */
+const failed = (out: HTMLElement, e: unknown) =>
+  ((e as { status?: number }).status === 401 ? actionError(e) : say(out, (e as Error).message || 'The action failed.', false));
 
 // ---- Key holders ----
 
@@ -27,7 +31,12 @@ export async function showMembers(note = ''): Promise<void> {
     if (m.status === 'active' && m.id !== session.me()!.id) {
       li.append(button('Deactivate this key', async () => {
         if (!confirm(`Deactivate the key of ${m.displayName}? The key loses access to every case.`)) return;
-        try { await api(`/members/${m.id}/deactivate`, 'POST', {}); await showMembers(`${m.displayName} is deactivated.`); } catch (e) { say(out, (e as Error).message, false); }
+        try {
+          await api(`/members/${m.id}/deactivate`, 'POST', {});
+          await showMembers(`${m.displayName} is deactivated.`);
+        } catch (e) {
+          failed(out, e);
+        }
       }));
     }
     return li;
@@ -51,7 +60,7 @@ function activation(m: Member, out: HTMLElement): HTMLElement {
         await activate(m, msg => say(out, msg));
         await showMembers(`${m.displayName} is now active.`);
       } catch (e) {
-        say(out, (e as Error).message, false);
+        failed(out, e);
       }
     }, 'primary'));
 }
@@ -92,7 +101,7 @@ export function initInvite(): void {
         el('p', { className: 'font-mono break-all font-semibold', text: inviteUrl }));
       out.className = 'mt-3 p-3 rounded bg-brand-bg text-sm';
     } catch (e) {
-      say(out, (e as Error).message, false);
+      failed(out, e);
     }
   });
 }
@@ -152,7 +161,7 @@ export function initOffline(): void {
           el('p', { className: 'font-mono font-bold', text: phrase })] : []));
       out.className = 'mt-3 p-3 rounded bg-brand-bg text-sm';
     } catch (e) {
-      say(out, (e as Error).message || 'The report could not be logged.', false);
+      failed(out, e);
     } finally {
       submit.disabled = false;
     }
@@ -199,7 +208,7 @@ export function initFigures(): void {
       out.replaceChildren(...view, button('Print figures', () => printSheet(`Ethics Committee figures, ${s.from} to ${s.to}`, statsView(s), null)));
       out.className = 'mt-4';
     } catch (e) {
-      say(out, (e as Error).message, false);
+      failed(out, e);
     }
   });
 }

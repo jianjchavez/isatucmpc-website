@@ -10,10 +10,10 @@ const card = 'bg-white border-t-[3px] border-orange rounded-b-lg p-6 md:p-8';
   <p class="text-sm text-slate">Use the one-time invite link the Ethics Committee Chair gave you. The sign-in password and the key passphrase are two different secrets: the passphrase never leaves this browser and cannot be recovered.</p>
   <p id="en-error" role="alert" hidden></p>
 
-  <form id="en-form" method="dialog" class={`${card} space-y-4`} novalidate>
+  <form id="en-form" method="dialog" autocomplete="off" class={`${card} space-y-4`} novalidate>
     <div><label for="en-user" class={label}>Username (as given with the invite)</label><input id="en-user" name="username" required autocomplete="username" pattern="[A-Za-z0-9._-]{3,40}" class={input} /></div>
-    <div><label for="en-name" class={label}>Your name (printed in the watermark of anything you print)</label><input id="en-name" name="displayName" required maxlength="80" autocomplete="name" class={input} /></div>
-    <div><label for="en-email" class={label}>Personal email for alerts (optional)</label><input id="en-email" name="alertEmail" type="email" autocomplete="email" class={input} />
+    <div><label for="en-name" class={label}>Your name (printed in the watermark of anything you print)</label><input id="en-name" name="displayName" required maxlength="80" autocomplete="off" class={input} /></div>
+    <div><label for="en-email" class={label}>Personal email for alerts (optional)</label><input id="en-email" name="alertEmail" type="email" autocomplete="off" class={input} />
       <p class="mt-1 text-xs text-slate">Alerts carry only a reference code, a date and a channel; never report content.</p></div>
     <div><label for="en-pass" class={label}>Sign-in password (at least 12 characters)</label><input id="en-pass" name="password" type="password" required minlength="12" autocomplete="new-password" class={input} /></div>
     <div><label for="en-pass2" class={label}>Sign-in password again</label><input id="en-pass2" name="password2" type="password" required autocomplete="new-password" class={input} /></div>
