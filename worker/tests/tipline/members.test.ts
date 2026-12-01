@@ -250,7 +250,8 @@ describe('invites and enrolment', () => {
     expect(await statusOf(m.id)).toBe('active');
     const keyCount = (fp: string) => env.TIP_DB.prepare('SELECT COUNT(*) AS n FROM tip_case_keys WHERE recipient_fingerprint = ?').bind(fp).first('n');
     expect(await keyCount(m.kp.fingerprint)).toBe(1);
-    expect((await call('GET', '/members', undefined, oldToken)).status).toBe(200);
+    const listed = await (await call('GET', '/members', undefined, oldToken)).json<{ members: any[] }>();
+    expect(listed.members.find(x => x.id === again.id)).toMatchObject({ status: 'pending', replacesMemberId: m.id });
     // Sign-in reaches the new, pending key.
     const { body } = await login('member1');
     expect(body.member).toMatchObject({ id: again.id, status: 'pending', fingerprint: again.kp.fingerprint });
@@ -351,7 +352,7 @@ describe('invites and enrolment', () => {
     const res = await call('GET', '/members', undefined, c.token);
     const { members } = await res.json<{ members: any[] }>();
     const row = members.find(x => x.id === m.id);
-    expect(row).toMatchObject({ role: 'audit', status: 'active', fingerprint: m.kp.fingerprint, pub: m.kp.pub, activatedBy: c.id });
+    expect(row).toMatchObject({ role: 'audit', status: 'active', fingerprint: m.kp.fingerprint, pub: m.kp.pub, activatedBy: c.id, replacesMemberId: null });
     const text = JSON.stringify(members);
     for (const secret of ['password', 'wrapped', 'salt', 'alert', 'username']) expect(text.toLowerCase()).not.toContain(secret);
   });

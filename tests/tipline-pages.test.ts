@@ -17,6 +17,10 @@ const block = (path: string) => {
 const csp = (b: string) => b.match(/Content-Security-Policy: (.*)/)?.[1] ?? '';
 
 describe('tip line headers', () => {
+  it('the viewer may show decrypted attachments from blob: URLs; the public tip line pages may not', () => {
+    for (const p of ['/*', '/ethics/*']) expect(csp(block(p)), p).toMatch(/img-src 'self' data: blob:[^;]*;[\s\S]*frame-src 'self' blob:/);
+    expect(csp(block('/ethics-tipline/*'))).not.toContain('blob:');
+  });
   it('_headers gives /ethics/* no-store and noindex', () => {
     const b = block('/ethics/*');
     expect(b).toContain('Cache-Control: no-store');
@@ -127,6 +131,72 @@ describe.skipIf(!built)('built tip line pages', () => {
     for (const html of [report, follow]) {
       expect(html).not.toMatch(/Tipline(Report|FollowUp)[^"']*\.js/);
       expect(html).not.toMatch(/newPhrase|wrapContentKey|phraseAuthToken/);
+    }
+  });
+});
+
+describe('committee viewer sources', () => {
+  const viewerPage = readFileSync('src/pages/ethics/index.astro', 'utf8');
+  const enrollPage = readFileSync('src/pages/ethics/enroll.astro', 'utf8');
+  const comps = ['src/components/EthicsViewer.astro', 'src/components/EthicsEnroll.astro'].map(f => [f, readFileSync(f, 'utf8')] as const);
+  it('the viewer and enrol clients render only when TIPLINE_LIVE is on', () => {
+    expect(viewerPage).toContain('{TIPLINE_LIVE ? <EthicsViewer /> : (');
+    expect(enrollPage).toContain('{TIPLINE_LIVE ? <EthicsEnroll /> : (');
+  });
+  it('both /ethics/ pages are noindex and opt out of third-party scripts', () => {
+    for (const p of [viewerPage, enrollPage]) {
+      expect(p).toContain('noIndex={true}');
+      expect(p).toContain('thirdParty={false}');
+    }
+  });
+  it('every viewer form has method="dialog" and a disabled submit in the markup', () => {
+    let forms = 0;
+    for (const [f, src] of comps) {
+      const markup = src.slice(0, src.indexOf('<script>'));
+      for (const m of markup.matchAll(/<form\b[^>]*>([\s\S]*?)<\/form>/g)) {
+        forms++;
+        expect(m[0], f).toMatch(/^<form\b[^>]*\bmethod="dialog"/);
+        expect(m[1].match(/<button\b[^>]*type="submit"[^>]*>/)?.[0], f).toMatch(/\bdisabled\b/);
+      }
+    }
+    expect(forms).toBeGreaterThanOrEqual(6);
+  });
+  it('the footer shows the deployed commit from PUBLIC_COMMIT, set in astro.config.mjs', () => {
+    expect(readFileSync('src/components/EthicsShell.astro', 'utf8')).toContain('import.meta.env.PUBLIC_COMMIT');
+    expect(readFileSync('astro.config.mjs', 'utf8')).toMatch(/PUBLIC_COMMIT[\s\S]{0,200}CF_PAGES_COMMIT_SHA/);
+  });
+  it('the sitemap leaves out /ethics/', () => {
+    expect(readFileSync('astro.config.mjs', 'utf8')).toContain("!page.includes('/ethics/')");
+  });
+  it('the enrol page reads the invite token from the fragment and removes it from the URL', () => {
+    const src = readFileSync('src/components/tipline-viewer-enroll.ts', 'utf8');
+    expect(src).toContain('location.hash');
+    expect(src).toContain("history.replaceState(null, '', location.pathname)");
+  });
+});
+
+const VIEWER = 'dist/ethics/index.html';
+const ENROLL = 'dist/ethics/enroll/index.html';
+const viewerBuilt = existsSync(VIEWER) && existsSync(ENROLL);
+describe.skipIf(!viewerBuilt)('built committee pages', () => {
+  const pages = viewerBuilt ? [readFileSync(VIEWER, 'utf8'), readFileSync(ENROLL, 'utf8')] : [];
+  it('/ethics/ page is noindex and loads no analytics', () => {
+    for (const html of pages) {
+      expect(html).toContain('<meta name="robots" content="noindex,nofollow"');
+      expect(html).not.toMatch(/<script[^>]*cloudflareinsights|beacon\.min\.js/);
+      expect(html).not.toContain('challenges.cloudflare.com/turnstile');
+      expect(html).not.toContain('/forms.js');
+    }
+  });
+  it('the footer shows a commit', () => {
+    for (const html of pages) expect(html).toMatch(/Deployed commit <code[^>]*>[0-9a-z]{3,8}<\/code>/);
+  });
+  it.skipIf(TIPLINE_LIVE)('not-yet-open state carries no viewer code', () => {
+    for (const html of pages) {
+      expect(html).toMatch(/not yet open/i);
+      expect(html).not.toMatch(/Ethics(Viewer|Enroll)[^"']*\.js/);
+      expect(html).not.toContain('id="ev-signin"');
+      expect(html).not.toContain('id="en-form"');
     }
   });
 });

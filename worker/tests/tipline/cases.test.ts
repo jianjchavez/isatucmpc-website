@@ -214,6 +214,22 @@ describe('blocks', () => {
     expect((await events(k.id, 'block')).map(e => e.member_id)).toEqual([a.id, b.id]);
   });
 
+  it('the case view lists block votes and live grants (viewer and activation exclusion need them)', async () => {
+    const [a, b, t, x] = [await member(), await member(), await member(), await member('audit')];
+    const k = await makeCase([a, b, t]);
+    const view = async () => (await (await call('GET', `/cases/${k.id}`, a.token)).json<any>());
+    expect((await view()).blocks).toEqual([]);
+    expect((await view()).grants).toEqual([]);
+    await call('POST', `/cases/${k.id}/block`, a.token, { memberId: t.id });
+    expect((await view()).blocks).toEqual([{ memberId: t.id, blockedBy1: a.id, blockedBy2: null, effective: false }]);
+    await call('POST', `/cases/${k.id}/block`, b.token, { memberId: t.id });
+    expect((await view()).blocks).toEqual([{ memberId: t.id, blockedBy1: a.id, blockedBy2: b.id, effective: true }]);
+    expect((await call('POST', `/cases/${k.id}/grants`, a.token, { memberId: x.id, wrapped: await wrapContentKey(k.ck, k.id, x.kp) })).status).toBe(200);
+    expect((await view()).grants).toEqual([{ memberId: x.id, grantedBy: a.id, grantedAt: expect.any(String) }]);
+    await call('DELETE', `/cases/${k.id}/grants/${x.id}`, a.token);
+    expect((await view()).grants).toEqual([]);
+  });
+
   it('a third blocker is refused and writes no event', async () => {
     const [a, b, c3, t] = [await member(), await member(), await member(), await member()];
     const k = await makeCase([a, b, c3, t]);

@@ -87,6 +87,12 @@ export async function open(ck: B64, s: Sealed): Promise<Uint8Array> {
   return aesDecrypt(await importAes(fromB64(ck)), s);
 }
 
+/** Opens raw file ciphertext (the R2 object bytes from sealBytes) with its separate IV. */
+export async function openBytes(ck: B64, iv: B64, ct: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+  const pt = await subtle.decrypt({ name: 'AES-GCM', iv: fromB64(iv) }, await importAes(fromB64(ck)), new Uint8Array(ct));
+  return new Uint8Array(pt);
+}
+
 // ECDH shared secret -> HKDF-SHA-256 (empty salt) -> AES-256-GCM wrapping key,
 // bound to the case and the recipient through the info string.
 async function wrappingKey(
@@ -110,8 +116,13 @@ export async function wrapContentKey(ck: B64, caseId: string, to: PublicKeyInfo)
   return { fingerprint: to.fingerprint, ephPub, iv, ct };
 }
 
-export async function unwrapContentKey(w: Wrapped, caseId: string, privPkcs8: B64): Promise<B64> {
-  const priv = await subtle.importKey('pkcs8', fromB64(privPkcs8), ECDH, false, ['deriveBits']);
+/** Imports a PKCS8 private key as a non-extractable CryptoKey (the viewer keeps only this in memory). */
+export function importPrivateKey(privPkcs8: B64): Promise<CryptoKey> {
+  return subtle.importKey('pkcs8', fromB64(privPkcs8), ECDH, false, ['deriveBits']);
+}
+
+export async function unwrapContentKey(w: Wrapped, caseId: string, privPkcs8: B64 | CryptoKey): Promise<B64> {
+  const priv = typeof privPkcs8 === 'string' ? await importPrivateKey(privPkcs8) : privPkcs8;
   const ephPub = await subtle.importKey('raw', fromB64(w.ephPub), ECDH, false, []);
   const key = await wrappingKey(priv, ephPub, caseId, w.fingerprint);
   return toB64(await aesDecrypt(key, w));

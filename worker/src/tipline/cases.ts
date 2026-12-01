@@ -119,7 +119,7 @@ export async function getCase(c: MC) {
   const me = c.var.member.id;
   await logEvent(db, id, me, 'open', null, new Date().toISOString()).run();
 
-  const [kase, key, files, messages, notes, asides, events] = await Promise.all([
+  const [kase, key, files, messages, notes, asides, events, blocks, grants] = await Promise.all([
     db.prepare('SELECT report_ct, report_iv FROM tip_cases WHERE id = ? AND disposed_at IS NULL').bind(id).first<{ report_ct: string | null; report_iv: string | null }>(),
     db.prepare(`SELECT k.recipient_fingerprint, k.wrapped_ck, k.eph_pub FROM tip_case_keys k JOIN tip_members m ON m.fingerprint = k.recipient_fingerprint
       WHERE k.case_id = ? AND m.id = ? AND k.recipient_kind = 'member'`).bind(id, me)
@@ -134,6 +134,13 @@ export async function getCase(c: MC) {
       .all<{ member_id: string; created_at: string; reason_ct: string | null; iv: string | null }>(),
     db.prepare(`SELECT e.kind, e.member_id, m.display_name, e.at, e.detail FROM tip_events e LEFT JOIN tip_members m ON m.id = e.member_id
       WHERE e.case_id = ? ORDER BY e.id DESC`).bind(id).all<{ kind: string; member_id: string | null; display_name: string | null; at: string; detail: string | null }>(),
+    // Block votes (effective = the blockedSql rule) and live grants: the viewer shows them, and an activating
+    // browser leaves out the cases a new key may not get (activation refuses an incomplete or excess re-key).
+    db.prepare(`SELECT b.member_id, b.blocked_by_1, b.blocked_by_2, ${blockedSql('b.case_id', 'b.member_id')} AS effective
+      FROM tip_blocks b WHERE b.case_id = ? ORDER BY b.created_at, b.member_id`).bind(id)
+      .all<{ member_id: string; blocked_by_1: string | null; blocked_by_2: string | null; effective: number }>(),
+    db.prepare('SELECT member_id, granted_by, granted_at FROM tip_grants WHERE case_id = ? AND revoked_at IS NULL ORDER BY granted_at')
+      .bind(id).all<{ member_id: string; granted_by: string; granted_at: string }>(),
   ]);
   c.header('Cache-Control', 'no-store');
   return c.json({
@@ -145,6 +152,8 @@ export async function getCase(c: MC) {
     stepAsides: asides.results.map(s => ({
       memberId: s.member_id, createdAt: s.created_at, reason: s.reason_ct && s.iv ? { iv: s.iv, ct: s.reason_ct } : null,
     })),
+    blocks: blocks.results.map(b => ({ memberId: b.member_id, blockedBy1: b.blocked_by_1, blockedBy2: b.blocked_by_2, effective: !!b.effective })),
+    grants: grants.results.map(g => ({ memberId: g.member_id, grantedBy: g.granted_by, grantedAt: g.granted_at })),
     // A print token (hashed) is shown only to the member who printed.
     events: events.results.map(e => ({
       kind: e.kind, memberName: e.display_name, at: e.at, detail: e.kind === 'print' && e.member_id !== me ? null : e.detail,

@@ -192,6 +192,8 @@ export async function listMembers(c: MC) {
     members: results.map(m => ({
       id: m.id, displayName: m.display_name, displayRole: m.display_role, role: m.role, status: m.status,
       fingerprint: m.fingerprint, pub: m.pub_key, activatedBy: m.activated_by,
+      // The activating browser leaves out cases the replaced key is blocked from (activate below).
+      replacesMemberId: m.replaces_member_id,
     })),
   });
 }

@@ -8,9 +8,11 @@ interface Props {
   ogImage?: string;
   noIndex?: boolean;
   jsonLd?: Record<string, unknown>;
+  /** false (committee viewer /ethics/*): no Turnstile and no site form script on the page. */
+  thirdParty?: boolean;
 }
 
-const { title, description, ogImage = '/og-default.svg', noIndex = false, jsonLd } = Astro.props;
+const { title, description, ogImage = '/og-default.svg', noIndex = false, jsonLd, thirdParty = true } = Astro.props;
 const fullTitle = title === 'ISATUCMPC' ? title : `${title} · ISATUCMPC`;
 const canonical = new URL(Astro.url.pathname, Astro.site).toString();
 const orgSchema = buildOrgSchema();
@@ -46,23 +48,27 @@ const localBusinessSchema = buildLocalBusinessSchema();
        no-op). CSP already allows static.cloudflareinsights.com. -->
   <!-- Turnstile: explicit render so local dev/preview can fall back to Cloudflare's
        test sitekey (the real widget rejects localhost with "Unable to connect").
-       Production uses each widget's real data-sitekey unchanged. -->
-  <script is:inline>
-    window.onloadTurnstileCallback = function () {
-      if (!window.turnstile) return;
-      var isLocal = ['localhost', '127.0.0.1', '[::1]'].indexOf(location.hostname) !== -1;
-      document.querySelectorAll('.cf-turnstile').forEach(function (el) {
-        if (el.dataset.rendered) return;
-        el.dataset.rendered = '1';
-        window.turnstile.render(el, {
-          // 1x00000000000000000000AA = CF's official "always passes" test key (localhost only)
-          sitekey: isLocal ? '1x00000000000000000000AA' : el.dataset.sitekey,
+       Production uses each widget's real data-sitekey unchanged. Left out when thirdParty is false. -->
+  {thirdParty && (
+    <Fragment>
+    <script is:inline>
+      window.onloadTurnstileCallback = function () {
+        if (!window.turnstile) return;
+        var isLocal = ['localhost', '127.0.0.1', '[::1]'].indexOf(location.hostname) !== -1;
+        document.querySelectorAll('.cf-turnstile').forEach(function (el) {
+          if (el.dataset.rendered) return;
+          el.dataset.rendered = '1';
+          window.turnstile.render(el, {
+            // 1x00000000000000000000AA = CF's official "always passes" test key (localhost only)
+            sitekey: isLocal ? '1x00000000000000000000AA' : el.dataset.sitekey,
+          });
         });
-      });
-    };
-  </script>
-  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onloadTurnstileCallback" async defer></script>
-  <script src="/forms.js" defer></script>
+      };
+    </script>
+    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onloadTurnstileCallback" async defer></script>
+    <script src="/forms.js" defer></script>
+    </Fragment>
+  )}
 </head>
 <body class="font-body text-ink antialiased">
   <a href="#main" class="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50 focus:bg-navy focus:text-white focus:px-4 focus:py-2 focus:rounded">Skip to main content</a>

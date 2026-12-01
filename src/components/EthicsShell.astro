@@ -1,0 +1,25 @@
+---
+// Page frame for the committee pages (/ethics/*): no site header, menu or member login, no Turnstile, no site form
+// script and no analytics (public/_headers blocks the Pages beacon). The footer shows the deployed commit (spec 3.1.3).
+import BaseLayout from '~/layouts/BaseLayout.astro';
+
+interface Props { title: string; description: string; noIndex: boolean; thirdParty: boolean }
+const { title, description, noIndex, thirdParty } = Astro.props;
+const commit = import.meta.env.PUBLIC_COMMIT ?? 'dev';
+---
+<BaseLayout title={title} description={description} noIndex={noIndex} thirdParty={thirdParty}>
+  <header class="bg-navy text-white print:hidden">
+    <div class="max-w-5xl mx-auto px-4 py-3 flex items-center gap-3">
+      <img src="/logo.svg" alt="" class="h-8 w-8" />
+      <span class="font-display font-extrabold text-sm">Ethics Committee</span>
+    </div>
+  </header>
+  <main id="main" class="bg-brand-bg min-h-[70vh] py-8 print:bg-white print:p-0">
+    <div class="max-w-5xl mx-auto px-4">
+      <slot />
+    </div>
+  </main>
+  <footer class="py-4 text-center text-xs text-slate print:hidden">
+    Deployed commit <code class="font-mono">{commit}</code>. Changes to this page go through a reviewed pull request.
+  </footer>
+</BaseLayout>
