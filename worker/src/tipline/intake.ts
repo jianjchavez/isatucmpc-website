@@ -3,6 +3,7 @@
 // the browser sent. Wrapped values with an IV are stored as `<iv>.<ct>`.
 // Never log a body, a header or the client address in this file.
 import type { Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { verifyTurnstile } from '../turnstile';
 import type { TiplineEnv } from './env';
 import { CATEGORY_SLUGS, RELATIONSHIP_SLUGS } from './lists';
@@ -14,9 +15,9 @@ type C = Context<{ Bindings: TiplineEnv }>;
 
 export const VAULT_ROLE = 'Vault (sealed envelope)';
 const MAX_FILES = 5;
-const MAX_FILES_BYTES = 10 * 1024 * 1024;
+export const MAX_FILES_BYTES = 10 * 1024 * 1024;
 const MAX_REPORT_CT = Math.ceil((256 * 1024 * 4) / 3); // 256 KB of ciphertext as base64url
-const MAX_BODY_BYTES = 512 * 1024;
+export const MAX_BODY_BYTES = 512 * 1024;
 const UPLOAD_TTL_MS = 30 * 60_000;
 const IV_LEN = 16; // 12 bytes as base64url
 const B64 = /^[A-Za-z0-9_-]+$/;
@@ -43,13 +44,27 @@ async function fingerprintOf(pub: string): Promise<string> {
   return hex(await crypto.subtle.digest('SHA-256', fromB64(pub))).slice(0, 16).toUpperCase().match(/.{4}/g)!.join(' ');
 }
 
+/** Streaming size cap (also covers chunked bodies with no Content-Length). */
+export const capBody = (maxSize: number) => bodyLimit({ maxSize, onError: c => c.json({ error: 'too-large' }, 413) });
+
 async function limited(c: C): Promise<boolean> {
   const ip = c.req.header('cf-connecting-ip') ?? 'unknown';
   return !(await env(c).PUBLIC_RL.limit({ key: `tip:${ip}` })).success;
 }
 
+/** The vault public key must be a raw P-256 key; anything else means the tip line is not configured. */
+async function validKey(pub: string | undefined): Promise<boolean> {
+  if (!b64(pub, 128)) return false;
+  try {
+    await crypto.subtle.importKey('raw', fromB64(pub), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function currentRecipients(e: Env) {
-  if (!e.TIPLINE_VAULT_PUB) return null;
+  if (!e.TIPLINE_VAULT_PUB || !(await validKey(e.TIPLINE_VAULT_PUB))) return null;
   const { results } = await e.TIP_DB.prepare(
     "SELECT fingerprint, pub_key, display_role FROM tip_members WHERE role = 'ethics' AND status = 'active' AND fingerprint IS NOT NULL ORDER BY fingerprint",
   ).all<{ fingerprint: string; pub_key: string; display_role: string }>();
@@ -98,11 +113,7 @@ function parseReport(b: unknown): ReportIn | null {
 async function keysCoverRecipients(e: Env, body: ReportIn): Promise<boolean | null> {
   const list = await currentRecipients(e);
   if (!list) return null;
-  try {
-    await crypto.subtle.importKey('raw', fromB64(body.reporterKey.pub), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
-  } catch {
-    return false;
-  }
+  if (!(await validKey(body.reporterKey.pub))) return false;
   const expected = new Map<string, string>(list.map(r => [r.fingerprint, r.kind]));
   const reporterFp = await fingerprintOf(body.reporterKey.pub);
   if (expected.has(reporterFp)) return false;
@@ -118,7 +129,6 @@ async function keysCoverRecipients(e: Env, body: ReportIn): Promise<boolean | nu
 export async function submitReport(c: C) {
   const e = env(c);
   if (await limited(c)) return c.json({ error: 'rate-limited' }, 429);
-  if (Number(c.req.header('content-length') ?? 0) > MAX_BODY_BYTES) return c.json({ error: 'too-large' }, 413);
   const raw = await c.req.text();
   if (raw.length > MAX_BODY_BYTES) return c.json({ error: 'too-large' }, 413);
   let parsed: unknown;
@@ -138,7 +148,7 @@ export async function submitReport(c: C) {
   const expiresAt = new Date(now.getTime() + UPLOAD_TTL_MS).toISOString();
   const uploads = Array.from({ length: body.filesExpected }, (_, i) => ({ slot: i + 1, token: randomB64(32) }));
   const r = body.reporterKey;
-  await e.TIP_DB.batch([
+  const statements = [
     e.TIP_DB.prepare(`INSERT INTO tip_cases (id, code, received_at, channel, category, relationship, status, report_ct, report_iv, files_expected)
       VALUES (?, ?, ?, ?, ?, ?, 'received', ?, ?, ?)`)
       .bind(body.caseId, code, receivedAt, body.channel, body.category, body.relationship, body.report.ct, body.report.iv, body.filesExpected),
@@ -150,8 +160,21 @@ export async function submitReport(c: C) {
     ...(await Promise.all(uploads.map(async u => e.TIP_DB.prepare(
       'INSERT INTO tip_upload_tokens (token_hash, case_id, message_id, slot, expires_at) VALUES (?, ?, NULL, ?, ?)',
     ).bind(await sha256Hex(u.token), body.caseId, u.slot, expiresAt)))),
-  ]);
-  await alertNewReport(e, code, receivedAt, body.channel);
+  ];
+  try {
+    await e.TIP_DB.batch(statements);
+  } catch (err) {
+    // Two posts racing with the same caseId: the loser hits the primary key.
+    if (/UNIQUE constraint failed: tip_cases\.id\b/.test(String(err))) return c.json({ error: 'case-exists' }, 409);
+    throw err;
+  }
+  // Alerts never break intake: run after the response, failures swallowed.
+  const alert = alertNewReport(e, code, receivedAt, body.channel).catch(() => {});
+  try {
+    c.executionCtx.waitUntil(alert);
+  } catch {
+    await alert; // no execution context (direct app.fetch)
+  }
   return c.json({ code, caseId: body.caseId, uploads }, 201);
 }
 
@@ -167,7 +190,6 @@ export async function uploadFile(c: C) {
   const token = c.req.header('x-upload-token');
   const fileIv = c.req.header('x-iv');
   if (!b64(token, 64) || !iv(fileIv) || !Number.isInteger(slot)) return c.json({ error: 'invalid-body' }, 400);
-  if (Number(c.req.header('content-length') ?? 0) > MAX_FILES_BYTES) return c.json({ error: 'too-large' }, 413);
 
   const tokenHash = await sha256Hex(token);
   const now = new Date().toISOString();
@@ -188,10 +210,16 @@ export async function uploadFile(c: C) {
   const r2Key = randomB64(24);
   await e.TIP_FILES.put(r2Key, bytes);
   // The size cap is re-checked inside the insert so parallel uploads cannot pass it together.
-  const inserted = await e.TIP_DB.prepare(`INSERT INTO tip_files (id, case_id, message_id, r2_key, size, iv, created_at)
+  let inserted: D1Result;
+  try {
+    inserted = await e.TIP_DB.prepare(`INSERT INTO tip_files (id, case_id, message_id, r2_key, size, iv, created_at)
     SELECT ?, ?, NULL, ?, ?, ?, ?
     WHERE (SELECT COALESCE(SUM(size), 0) FROM tip_files WHERE case_id = ? AND message_id IS NULL) + ? <= ?`)
     .bind(crypto.randomUUID(), caseId, r2Key, bytes.length, fileIv, now, caseId, bytes.length, MAX_FILES_BYTES).run();
+  } catch (err) {
+    await e.TIP_FILES.delete(r2Key);
+    throw err;
+  }
   if (!inserted.meta.changes) {
     await e.TIP_FILES.delete(r2Key);
     return c.json({ error: 'too-large' }, 413);

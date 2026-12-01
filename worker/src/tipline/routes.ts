@@ -2,7 +2,7 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { tiplineOn, type TiplineEnv } from './env';
-import { getRecipients, submitReport, uploadFile } from './intake';
+import { capBody, getRecipients, MAX_BODY_BYTES, MAX_FILES_BYTES, submitReport, uploadFile } from './intake';
 
 export const tipline = new Hono<{ Bindings: TiplineEnv }>();
 
@@ -37,5 +37,8 @@ tipline.get('/_ping', c => c.json({ ok: true }));
 
 // Public intake (spec 4.1): ciphertext only.
 tipline.get('/recipients', getRecipients);
-tipline.post('/reports', submitReport);
-tipline.put('/reports/:caseId/files/:slot', uploadFile);
+tipline.post('/reports', capBody(MAX_BODY_BYTES), submitReport);
+tipline.put('/reports/:caseId/files/:slot', capBody(MAX_FILES_BYTES), uploadFile);
+
+// Never fall back to Hono's default handler, which logs the error.
+tipline.onError((_err, c) => c.json({ error: 'server-error' }, 500));

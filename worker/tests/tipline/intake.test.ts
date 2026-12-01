@@ -30,6 +30,10 @@ let rateOk: boolean;
 const rlKeys: string[] = [];
 const outbound = vi.fn<typeof fetch>();
 const emails: { to: string[]; subject: string; html: string; from: string }[] = [];
+const pending: Promise<unknown>[] = [];
+const ctx = { waitUntil: (p: Promise<unknown>) => { pending.push(p); }, passThroughOnException() {} } as unknown as ExecutionContext;
+let overrides: Record<string, unknown> = {};
+const flush = () => Promise.all(pending.splice(0));
 
 const bindings = () => ({
   ...env,
@@ -39,13 +43,14 @@ const bindings = () => ({
   TO_EMAIL: 'office@example.com',
   TIPLINE_VAULT_PUB: vault.pub,
   PUBLIC_RL: { limit: async ({ key }: { key: string }) => { rlKeys.push(key); return { success: rateOk }; } },
+  ...overrides,
 });
 
 const call = (path: string, init: RequestInit = {}) =>
   worker.fetch(new Request(`${API}${path}`, {
     ...init,
     headers: { origin: ORIGIN, 'cf-connecting-ip': '203.0.113.9', ...(init.headers as Record<string, string> | undefined) },
-  }), bindings(), {} as ExecutionContext);
+  }), bindings(), ctx);
 
 const postReport = (body: unknown) =>
   call('/reports', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -113,6 +118,8 @@ beforeEach(async () => {
   turnstileOk = true;
   rateOk = true;
   rlKeys.length = 0;
+  pending.length = 0;
+  overrides = {};
   emails.length = 0;
   outbound.mockReset().mockImplementation(async (input, init) => {
     const url = String(input instanceof Request ? input.url : input);
@@ -309,6 +316,7 @@ describe('tipline public intake', () => {
     const { body } = await buildSubmission();
     const res = await postReport(body);
     const { code } = await res.json<Submitted>();
+    await flush();
     // One message per active ethics member with an alert address; none to the office, auditors or former members.
     expect(emails.map(e => e.to)).toEqual([['member-a@example.com']]);
     const [mail] = emails;
@@ -342,5 +350,131 @@ describe('tipline public intake', () => {
     rateOk = true;
     expect((await postReport(body)).status).toBe(201);
     expect(await allRowsText()).not.toContain('203.0.113.9');
+  });
+
+  describe('fix round 1', () => {
+    /** A body stream with no Content-Length header, `size` bytes long. */
+    let sent = 0;
+    const stream = (size: number, chunk = 64 * 1024) => {
+      sent = 0;
+      return new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent >= size) return controller.close();
+          const n = Math.min(chunk, size - sent);
+          sent += n;
+          controller.enqueue(new Uint8Array(n).fill(65));
+        },
+      });
+    };
+    /** TIP_DB whose prepare() fails for SQL matching `match`, or whose batch() fails. */
+    const faultyDb = (opts: { prepare?: string; batch?: Error }) => new Proxy(env.TIP_DB, {
+      get(target, prop) {
+        if (prop === 'prepare') return (sql: string) => {
+          if (opts.prepare && sql.includes(opts.prepare)) throw new Error('test prepare failure');
+          return target.prepare(sql);
+        };
+        if (prop === 'batch' && opts.batch) return async () => { throw opts.batch; };
+        const v = Reflect.get(target, prop, target);
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+
+    it('caps a streamed report body with no Content-Length at 512 KB', async () => {
+      const res = await call('/reports', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: stream(8 * MB), duplex: 'half',
+      } as RequestInit);
+      expect(res.status).toBe(413);
+      expect(await res.json()).toEqual({ error: 'too-large' });
+      // Reading stopped at the cap instead of buffering the whole body.
+      expect(sent).toBeLessThanOrEqual(512 * 1024 + 64 * 1024 * 2);
+    });
+
+    it('caps a streamed upload at 10 MB and leaves its token unused', async () => {
+      const { caseId, uploads } = await (await postReport((await buildSubmission({ filesExpected: 1 })).body)).json<Submitted>();
+      const res = await call(`/reports/${caseId}/files/1`, {
+        method: 'PUT',
+        headers: { 'x-upload-token': uploads[0].token, 'x-iv': b64(crypto.getRandomValues(new Uint8Array(12))) },
+        body: stream(40 * MB, MB), duplex: 'half',
+      } as RequestInit);
+      expect(res.status).toBe(413);
+      expect(await res.json()).toEqual({ error: 'too-large' });
+      expect(sent).toBeLessThanOrEqual(12 * MB);
+      const row = await env.TIP_DB.prepare('SELECT used_at FROM tip_upload_tokens WHERE case_id = ?').bind(caseId).first();
+      expect(row).toEqual({ used_at: null });
+      expect((await putFile(caseId, 1, uploads[0].token, new Uint8Array([1]))).status).toBe(200);
+    });
+
+    it('a failing alert never breaks intake', async () => {
+      overrides = { TIP_DB: faultyDb({ prepare: 'alert_email' }) };
+      const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map(m => vi.spyOn(console, m).mockImplementation(() => {}));
+      const res = await postReport((await buildSubmission({ filesExpected: 1 })).body);
+      expect(res.status).toBe(201);
+      const out = await res.json<Submitted>();
+      expect(out.code).toMatch(/^WB-\d{4}-\d{3,}$/);
+      expect(out.uploads).toHaveLength(1);
+      await flush();
+      expect(emails).toHaveLength(0);
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    });
+
+    it('concurrent posts with the same caseId: one 201, one 409, no 500', async () => {
+      const { body } = await buildSubmission();
+      const statuses = (await Promise.all([postReport(body), postReport(body)])).map(r => r.status).sort();
+      expect(statuses).toEqual([201, 409]);
+      // The batch path itself: a primary-key violation from D1 maps to 409 too.
+      overrides = { TIP_DB: faultyDb({ batch: new Error('D1_ERROR: UNIQUE constraint failed: tip_cases.id: SQLITE_CONSTRAINT') }) };
+      const raced = await postReport((await buildSubmission()).body);
+      expect(raced.status).toBe(409);
+      expect(await raced.json()).toEqual({ error: 'case-exists' });
+    });
+
+    it('unexpected errors answer 500 server-error without logging', async () => {
+      const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map(m => vi.spyOn(console, m).mockImplementation(() => {}));
+      overrides = { TIP_DB: faultyDb({ batch: new Error('test outage') }) };
+      const res = await postReport((await buildSubmission()).body);
+      expect(res.status).toBe(500);
+      expect(await res.json()).toEqual({ error: 'server-error' });
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    });
+
+    it('a failed file insert removes the R2 object', async () => {
+      const { caseId, uploads } = await (await postReport((await buildSubmission({ filesExpected: 1 })).body)).json<Submitted>();
+      const before = (await env.TIP_FILES.list()).objects.length;
+      overrides = { TIP_DB: faultyDb({ prepare: 'INSERT INTO tip_files' }) };
+      const res = await putFile(caseId, 1, uploads[0].token, new Uint8Array([1, 2]));
+      expect(res.status).toBe(500);
+      expect((await env.TIP_FILES.list()).objects.length).toBe(before);
+    });
+
+    it('a malformed TIPLINE_VAULT_PUB answers 503 not-configured', async () => {
+      const { body } = await buildSubmission();
+      for (const bad of ['!!not base64!!', 'test-vault-pub', '']) {
+        overrides = { TIPLINE_VAULT_PUB: bad };
+        const r = await call('/recipients');
+        expect(r.status, bad).toBe(503);
+        expect(await r.json()).toEqual({ error: 'not-configured' });
+        const p = await postReport(body);
+        expect(p.status, bad).toBe(503);
+        expect(await p.json()).toEqual({ error: 'not-configured' });
+      }
+    });
+
+    it('two concurrent uploads with one token: exactly one succeeds', async () => {
+      const { caseId, uploads } = await (await postReport((await buildSubmission({ filesExpected: 1 })).body)).json<Submitted>();
+      const before = (await env.TIP_FILES.list()).objects.length;
+      const statuses = (await Promise.all([
+        putFile(caseId, 1, uploads[0].token, new Uint8Array([1])),
+        putFile(caseId, 1, uploads[0].token, new Uint8Array([2])),
+      ])).map(r => r.status).sort();
+      expect(statuses).toEqual([200, 403]);
+      expect((await env.TIP_FILES.list()).objects.length).toBe(before + 1);
+    });
+
+    it('rejects a duplicated fingerprint in keys', async () => {
+      const { body } = await buildSubmission();
+      const res = await postReport({ ...body, keys: [...body.keys, body.keys[0]] });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'recipients-stale' });
+    });
   });
 });
