@@ -1,0 +1,65 @@
+---
+// Ethics tip line report page (spec 4.1, 5). Findable (not noindex). No Cloudflare Web Analytics:
+// public/_headers gives /ethics-tipline/* a second CSP without cloudflareinsights.
+import PageLayout from '~/layouts/PageLayout.astro';
+import Eyebrow from '~/components/Eyebrow.astro';
+import GradientOrb from '~/components/GradientOrb.astro';
+import TiplineReportForm from '~/components/TiplineReportForm.astro';
+import { TIPLINE_LIVE } from '~/data/tipline';
+
+const h2 = 'text-xs font-display font-bold text-orange uppercase tracking-wider mb-2';
+---
+<PageLayout title="Report a Concern" description="Report fraud, misconduct or retaliation to the Ethics Committee. Anonymous reports are welcome.">
+  <section class="relative bg-navy text-white overflow-hidden">
+    <GradientOrb position="top-right" size="md" intensity={0.22} />
+    <div class="container-page py-16 md:py-20 relative">
+      <Eyebrow color="orange">Ethics Committee</Eyebrow>
+      <h1 class="mt-4 text-4xl md:text-5xl text-white">Report a concern.</h1>
+      <p class="mt-4 text-lg text-white/85 max-w-2xl font-light">Tell the Ethics Committee about wrongdoing in the cooperative. You do not have to give your name.</p>
+    </div>
+  </section>
+
+  <section class="container-page py-16 grid lg:grid-cols-[1fr_1.4fr] gap-10 items-start">
+    <div class="space-y-8 text-sm text-ink leading-relaxed">
+      <div>
+        <h2 class={h2}>What to report</h2>
+        <p>Fraud or theft, false records, conflicts of interest, loans to officers that break the rules, controls being bypassed, violations of law or policy, misuse of personal data, safety issues, harassment, and retaliation against anyone who reported.</p>
+      </div>
+      <div>
+        <h2 class={h2}>Who can read it</h2>
+        <p>Only the Ethics Committee. Your browser locks the report before it leaves your device. Staff, management and the website operator cannot read it.</p>
+      </div>
+      <div>
+        <h2 class={h2}>Anonymous is fine</h2>
+        <p>Your name and contact details are optional. You get a reference code and a secret phrase to check the status and answer questions, without telling us who you are.</p>
+      </div>
+      <div>
+        <h2 class={h2}>Good faith</h2>
+        <p>Retaliation against a person who reports is a grave offense. So is a report the reporter knows to be false. Honest mistakes are not punished.</p>
+      </div>
+      <div>
+        <h2 class={h2}>For the strongest anonymity</h2>
+        <p>Use a phone or computer and an internet connection that are not linked to the cooperative. Or use the drop box below.</p>
+      </div>
+      <div>
+        <h2 class={h2}>Your privacy (RA 10173)</h2>
+        <p>Under the Data Privacy Act of 2012, the Ethics Committee uses what you send only to look into your concern and act on it. We keep no record of your IP address or device. Case records are destroyed five years after the case closes. See the <a href="/privacy" class="text-link font-semibold">privacy notice</a> for your rights.</p>
+      </div>
+      <div class="p-5 bg-brand-bg rounded-lg">
+        <h2 class={h2}>Other ways to report</h2>
+        <ul class="list-disc pl-5 space-y-1">
+          <li>The drop box at the Coop Building.</li>
+          <li>In person, or by sealed letter, to any Ethics Committee member.</li>
+          <li>Email and phone: to be announced.</li>
+        </ul>
+      </div>
+    </div>
+
+    {TIPLINE_LIVE ? <TiplineReportForm /> : (
+      <div class="bg-white border-t-[3px] border-orange rounded-b-lg p-6 md:p-8 shadow-sm">
+        <h2 class="text-2xl">Online form coming soon</h2>
+        <p class="mt-3 text-sm text-ink">The online form is not open yet. Until then, please use the drop box at the Coop Building, or give a sealed letter to any Ethics Committee member.</p>
+      </div>
+    )}
+  </section>
+</PageLayout>

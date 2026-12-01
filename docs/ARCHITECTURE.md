@@ -4,7 +4,7 @@
 > site's architecture. Whenever you change the stack, hosting, build/deploy,
 > site structure, components/data, integrations, or security configuration,
 > **update the relevant section here in the same change** (see `CLAUDE.md`).
-> Last verified against the codebase: 2026-11-27.
+> Last verified against the codebase: 2026-12-01.
 
 ---
 
@@ -42,12 +42,12 @@ DNS cutover (Gandi → Cloudflare) completed 2026-06-02 — see `docs/T27-DNS-CU
 - **QR codes:** `qrcode` 1.5.4 (build-time, vector website QR on PMES print documents; `@types/qrcode` dev)
 - **SEO/feeds:** `astro-seo`, `@astrojs/sitemap`, `@astrojs/rss`
 - **Path alias:** `~` → `src/` (configured in `astro.config.mjs`)
-- **`astro.config.mjs`:** `site: 'https://isatucmpc.coop'`; sitemap filters out `/404` and `/pmes/*` (all five PMES pages are `noindex`); `inlineStylesheets: 'auto'`; `compressHTML: true` preserves pre-Astro-7 whitespace.
+- **`astro.config.mjs`:** `site: 'https://isatucmpc.coop'`; sitemap filters out `/404`, `/pmes/*` (all PMES pages are `noindex`) and `/ethics-tipline/follow-up/` (`noindex`); `inlineStylesheets: 'auto'`; `compressHTML: true` preserves pre-Astro-7 whitespace.
 
 ## 4. Forms + PMES backend (Cloudflare Worker)
 
 - **Location:** `worker/` (own `package.json` + `wrangler.toml` + `migrations/` + `scripts/` + tests)
-- **Runtime:** Cloudflare Worker `isatucmpc-forms`, **Hono** router, TypeScript. One Worker, two route groups.
+- **Runtime:** Cloudflare Worker `isatucmpc-forms`, **Hono** router, TypeScript. One Worker, three route groups (forms, PMES, ethics tip line).
 - **Forms endpoint:** `POST /api/submit` with `hono/cors` middleware (CORS preflight handled — see lessons in commit history)
 - **PMES route group `/api/pmes/*`** (spec `docs/superpowers/specs/2026-10-21-pmes-quiz-design.md` §5; same CORS allowlist; errors are `{ error: "<kebab-code>" }`):
   - attendee `POST start` (Turnstile + rate limit; validates the session code and attempt count, draws 20 questions server-side, returns them **without** answers) and `POST submit` (scores server-side; issues the certificate on a pass; sends the result emails)
@@ -61,13 +61,17 @@ DNS cutover (Gandi → Cloudflare) completed 2026-06-02 — see `docs/T27-DNS-CU
 - **Secrets (via `wrangler secret put`):** `RESEND_API_KEY`, `TURNSTILE_SECRET`, `PMES_SESSION_SECRET`; optional `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` (staff alert on an applicant's PMES pass; unset = no alert)
 - **Presenter seeding:** `worker/scripts/seed-presenter.mjs "<Full Name>"` prompts for a password (hidden) and prints the `wrangler d1 execute` line; no self-registration. Owner-run deploy steps: `worker/README-pmes.md`.
 - **Tests:** Vitest + `@cloudflare/vitest-pool-workers` (`worker/vitest.config.ts` reads `migrations/` via `readD1Migrations`; `tests/setup.ts` applies them to an isolated `PMES_DB` per test file; `tests/env.d.ts` types `cloudflare:test` env through `Cloudflare.Env`). Covers CORS preflight, codes and Manila-day validity, draw composition, scoring, certificate numbering, auth, emails.
+- **Ethics tip line sub-app `/api/tipline/*`** (`worker/src/tipline/`, mounted from `routes.ts`; spec `docs/superpowers/specs/2026-12-01-tipline-design.md` §7): public `GET recipients`, `POST reports` (sealed report + wrapped keys + reporter key, Turnstile without `remoteip`), `PUT reports/:caseId/files/:slot` (ciphertext body, `x-upload-token` + `x-iv`), `POST follow-up/salts`, `POST follow-up`, `POST follow-up/messages`; committee `auth/*`, `invites`, `members/*`, `cases/*`, `stats`. **Every route answers 404 unless `TIPLINE_ENABLED = "on"` and both bindings exist.** The server stores only ciphertext and never logs a body, header or IP.
+  - **Switch-on only (not in `wrangler.toml` until rollout):** D1 `TIP_DB` → `isatucmpc-tipline` (`migrations-tipline/`), R2 `TIP_FILES` → `isatucmpc-tipline-files`; secrets `TIPLINE_SESSION_SECRET`, `TIPLINE_VAULT_PUB`, `TIPLINE_FAKE_SALT_SECRET`, optional `TIPLINE_RECIPIENT_ALERT_TO`. Vars now: `TIPLINE_ENABLED = "off"`, `TIPLINE_RETENTION_YEARS = "5"`. Tests get the bindings from `worker/vitest.config.ts` (miniflare).
+  - **Crons (`[triggers]`):** `0 18 * * *` (02:00 Manila, PMES retention) and `0 0 * * *` (08:00 Manila, tip line deadline reminders + disposal sweep; a no-op while off); `scheduled()` dispatches by `controller.cron`.
+  - **Two switches:** `TIPLINE_ENABLED` (Worker) and `TIPLINE_LIVE` in `src/data/tipline.ts` (site; false = the pages show the other channels and "Online form coming soon", no form and no sealing script). Turn the Worker on first, then the site.
 - **Flow (forms):** browser → `public/forms.js` (JSON `POST`) → Turnstile verification → Resend send → notification email to coop (membership: + office packet PDF) **+** auto-acknowledgement to submitter
 - **Flow (PMES):** `/pmes/` page → `start` → quiz → `submit` → result on page + result email to the attendee and a copy (with contact details and attempt number, `reply_to` the attendee) to `TO_EMAIL`; a pass gets a certificate link `/pmes/certificate/?no=&key=`
 
 ## 5. Repository, tooling & build
 
 - **Node:** `>=22.19` (the resolved Undici 8 dependency requires this; CI runs Node **24**). **pnpm 11.0.4** (`packageManager`). Security overrides live in `pnpm-workspace.yaml`, which includes only the site root; `worker/` retains its separate lockfile.
-- **Build output:** **16** generated pages → `dist/` (**17** HTML files including the copied public how-to page).
+- **Build output:** **19** generated HTML pages + the RSS feed → `dist/` (**20** HTML files including the copied public how-to page).
 - **Scripts:** `dev`, `build`, `preview`, `check` (astro check), `test` (vitest), `lint` (eslint), `format` (prettier), `a11y` (pa11y-ci).
 - **Quality gates:** `astro check` (target 0 errors / 0 warnings), ESLint 10 + `eslint-plugin-astro`, Prettier, pa11y-ci accessibility (`.pa11yci.json`).
 - **Whitespace regression:** `tests/astro-config.test.ts` validates the actual Astro config and requires `compressHTML: true`; it runs without build artifacts and cannot skip when `dist/` is absent.
@@ -93,7 +97,12 @@ DNS cutover (Gandi → Cloudflare) completed 2026-06-02 — see `docs/T27-DNS-CU
 /pmes/verify/      src/pages/pmes/verify.astro            Public certificate check by ?no= (noindex)
 /pmes/admin/       src/pages/pmes/admin/index.astro       Presenter sign-in, sessions, create, roster, override, close, CSV (noindex)
 /pmes/admin/results-sheet/  src/pages/pmes/admin/results-sheet.astro  Session Results Sheet, A4 print, Tier 1 letterhead (noindex)
+/pmes/admin/walk-in/        src/pages/pmes/admin/walk-in.astro        Walk-in attendance (noindex)
+/ethics-tipline/            src/pages/ethics-tipline/index.astro      Ethics tip line: notice, other channels, sealed report form (form only when TIPLINE_LIVE)
+/ethics-tipline/follow-up/  src/pages/ethics-tipline/follow-up.astro  Reporter follow-up by code + phrase: status, thread, sealed reply (noindex)
 ```
+
+The two `/ethics-tipline/` pages are linked from the footer and `/contact` ("Report a concern (Ethics Committee)"). They load no Cloudflare Web Analytics (blocked by their own CSP, §10). The committee viewer `/ethics/*` is a later task.
 
 The five `/pmes/` pages are static shells; all data comes from the Worker (`/api/pmes/*`). They are `noindex` and excluded from the sitemap.
 
@@ -104,11 +113,13 @@ The five `/pmes/` pages are static shells; all data comes from the Worker (`/api
 - **Layouts:** `BaseLayout.astro` (head, SEO tags, Turnstile explicit-render loader), `PageLayout.astro`.
 - **Components (`src/components/`):** Header, Footer, Button, Eyebrow, GradientOrb, ServiceCard, BenefitCard, BodCard, NewsCard, Timeline, HistoryNarrative, MembershipProcess, MembershipForm, ContactForm, ContactMap, EligibilityCheck, FaqAccordion, CoopMarque (+ `eligibility-logic.ts`), `MemberLoginModal.astro` (global MemberFolio access pop-up — gateway link + how-to iframe — mounted in `PageLayout.astro`; interaction logic in `memberfolio-modal-logic.ts`).
 - **PMES components:** `PmesLetterhead.astro` (`tier="full"` Tier 0 with seal for the certificate, `tier="lean"` Tier 1 for the results sheet; org name only from `~/lib/letterhead`), `PmesDocFooter.astro` (website QR 12 mm bottom-right, verify URL, signature validity line), `pmes-qr.ts` (build-time navy vector QR via `qrcode`), `pmes-logic.ts` (API shapes, answer state, timer, progress, error messages; tested in `tests/pmes-logic.test.ts`), `PmesOnline.astro` + `pmes-online.ts` (self-paced video modules on `/pmes/`, rendered only when `PMES_SELF_PACED` in `src/data/pmes-online.ts` is true; YouTube or direct-file URLs; the month's code is fetched only after the last module, a nudge rather than a control; tested in `tests/pmes-online.test.ts`), `pmes-admin-logic.ts` (roster totals, CSV, Manila date helpers; tested in `tests/pmes-admin-logic.test.ts`).
+- **Ethics tip line components:** `TiplineReportForm.astro` and `TiplineFollowUp.astro` (rendered only when `TIPLINE_LIVE`; all sealing happens in the browser with `src/lib/tipline-crypto.ts`), `tipline-client.ts` (file type check by magic bytes, images re-encoded through `<canvas>` as JPEG 0.9 to drop EXIF, sealed uploads, save-as-text), `tipline-report-logic.ts` (pure: `validateReport`, `fileTypeOk`, `buildReportJson`, status labels, follow-up errors; tested in `tests/tipline-report-logic.test.ts`). The reference code and phrase are shown once and never written to storage or the URL.
 - **Co-operative Marque (`CoopMarque.astro` + `public/coop-marque/`):** the official ICA Co-operative Marque, used as an *alignment device* per the ICA marque guidelines (no dependency added; PNG masters served statically). `CoopMarque.astro` is the **single compliant chokepoint** — it picks the correct unaltered master file by `variant` (marque / slogan / message) and `color`, prevents distortion (`object-contain`, derived height), reserves the exclusion-zone clear space, and emits alt text. Placed in the footer (white slogan lockup on navy), home trust strip + About affiliations (orange marque on light), and a light identity band after the About principles section (black key-message 1, "People together are stronger"). Light-bg colour = orange/black; dark/navy = white/reversed. (Note: the ICA `English_key_messages` zip ships a mislabeled `coop_white_message1_en.png` — it is actually the spring-green artwork, not white — so message 1 is used in black on a light background. Messages 2–7 white masters are correct.) **Never** recolor, stretch, box, or use plum. Design spec: `docs/superpowers/specs/2026-06-08-coop-marque-website-design.md`.
 - **Data (`src/data/`, typed TS):** `services` (10), `benefits`, `board`, `faq`, `goals` (9), `principles` (7), `stats`, `timeline`. `stats` and `timeline` auto-compute from the 1964 founding year.
 - **PMES question bank (`src/data/pmes-questions.json`):** 10 sections, 63 questions, each with four options, the correct index, the deck slide and a `status` (`draft` → `approved` by the committee). The Worker bundles this same file (`worker/src/pmes/bank.ts`); `tests/pmes-questions.test.ts` enforces ≥4 questions per section. Correct answers never ship to the browser: the site build does not render them, and the Worker strips them before returning a draw.
+- **Tip line data (`src/data/tipline.ts`):** `TIPLINE_LIVE` (false), `TIPLINE_API`, `VAULT_ROLE`, `CATEGORIES` (Annex B) and `RELATIONSHIPS` (Annex A); the lists mirror `worker/src/tipline/lists.ts` and a root test keeps them equal. `tipline-words.ts` is the 2,048-word phrase list.
 - **Content collection:** `src/content/news/` (MDX articles).
-- **Lib (`src/lib/`):** `brand.ts` (color/font tokens), `pdf-fill.ts` (PDF coordinate maps for Regular + Associate forms; places the optional applicant photo, center-cropped in the browser and never uploaded, in the 2 × 2 ID picture box (`PHOTO_BOX`); appends the filled Subscription Agreement from `subscription-fields.json`), `subscription.ts` (PHP 50 par, 500-share minimum, amounts in words), `seo.ts` (schema.org Organization + LocalBusiness builders), `letterhead.ts` (organization identity strings copied from the `isatucmpc-letterhead` skill — two-line uppercase name, address, CDA/CIN/TIN, signature captions; never retype the name).
+- **Lib (`src/lib/`):** `brand.ts` (color/font tokens), `pdf-fill.ts` (PDF coordinate maps for Regular + Associate forms; places the optional applicant photo, center-cropped in the browser and never uploaded, in the 2 × 2 ID picture box (`PHOTO_BOX`); appends the filled Subscription Agreement from `subscription-fields.json`), `subscription.ts` (PHP 50 par, 500-share minimum, amounts in words), `seo.ts` (schema.org Organization + LocalBusiness builders), `tipline-crypto.ts` (WebCrypto only: ECDH P-256 + HKDF wrap of a per-case AES-256-GCM key, PBKDF2 600,000 phrase/passphrase keys, `sealBytes` for raw file ciphertext), `letterhead.ts` (organization identity strings copied from the `isatucmpc-letterhead` skill — two-line uppercase name, address, CDA/CIN/TIN, signature captions; never retype the name).
 
 ## 8. Design system
 
@@ -138,6 +149,8 @@ Applied to every route by Cloudflare Pages:
 - **Referrer-Policy** `strict-origin-when-cross-origin`
 - **Permissions-Policy** disables camera/mic/geolocation/payment/usb/interest-cohort
 - **Cross-Origin-Opener-Policy** `same-origin`
+
+- **Ethics tip line blocks:** `/ethics-tipline/*` and `/ethics/*` add a second `Content-Security-Policy` without `cloudflareinsights` (Pages joins the two into one comma-separated header; browsers enforce both, so the Web Analytics beacon is blocked there) that still allows Turnstile and the forms Worker; `/ethics/*` also sends `Cache-Control: no-store` and `X-Robots-Tag: noindex`.
 
 > When adding any third-party (font CDN, video embed, analytics), extend the matching CSP directive in `public/_headers`.
 

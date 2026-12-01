@@ -75,6 +75,14 @@ export async function seal(ck: B64, data: Uint8Array): Promise<Sealed> {
   return aesEncrypt(await importAes(fromB64(ck)), new Uint8Array(data));
 }
 
+/** Like seal, but the ciphertext stays raw bytes (file uploads: the body is the ciphertext, the IV goes in a header).
+ *  Skips base64 for large files. `open(ck, { iv, ct: base64url(ct) })` reverses it. */
+export async function sealBytes(ck: B64, data: Uint8Array): Promise<{ iv: B64; ct: Uint8Array<ArrayBuffer> }> {
+  const iv = random(12);
+  const ct = await subtle.encrypt({ name: 'AES-GCM', iv }, await importAes(fromB64(ck)), new Uint8Array(data));
+  return { iv: toB64(iv), ct: new Uint8Array(ct) };
+}
+
 export async function open(ck: B64, s: Sealed): Promise<Uint8Array> {
   return aesDecrypt(await importAes(fromB64(ck)), s);
 }
