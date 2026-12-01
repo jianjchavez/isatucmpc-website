@@ -223,18 +223,36 @@ describe('blocks', () => {
     expect((await events(k.id, 'block')).map(e => e.member_id)).toEqual([a.id, b.id]);
   });
 
-  it('a blocker who is not an active Ethics member does not count', async () => {
-    const [a, b, t, x] = [await member(), await member(), await member(), await member('audit')];
+  it('an effective block stays in force after a blocker leaves the committee', async () => {
+    const [a, b, t] = [await member(), await member(), await member()];
     const k = await makeCase([a, b, t]);
-    // Recorded by an Audit member (only possible by direct write): not effective.
-    await env.TIP_DB.prepare('INSERT INTO tip_blocks (case_id, member_id, blocked_by_1, blocked_by_2, created_at) VALUES (?, ?, ?, ?, ?)')
-      .bind(k.id, t.id, a.id, x.id, new Date().toISOString()).run();
-    expect(await listIds(t)).toEqual([k.id]);
-    // Two Ethics blockers: effective; one of them leaves the committee: no longer effective.
-    await env.TIP_DB.prepare('UPDATE tip_blocks SET blocked_by_2 = ? WHERE case_id = ?').bind(b.id, k.id).run();
-    expect(await listIds(t)).toEqual([]);
+    await call('POST', `/cases/${k.id}/block`, a.token, { memberId: t.id });
+    await call('POST', `/cases/${k.id}/block`, b.token, { memberId: t.id });
     await env.TIP_DB.prepare("UPDATE tip_members SET status = 'inactive' WHERE id = ?").bind(b.id).run();
+    expect(await listIds(t)).toEqual([]);
+    expect((await call('GET', `/cases/${k.id}`, t.token)).status).toBe(403);
+  });
+
+  it('only an active Ethics member can cast a block', async () => {
+    const [a, b, t] = [await member(), await member(), await member()];
+    const p = await member('ethics', 'pending');
+    const k = await makeCase([a, b, t]);
+    await env.TIP_DB.prepare("UPDATE tip_members SET status = 'inactive' WHERE id = ?").bind(b.id).run();
+    // A deactivated member's session no longer authenticates (401 from requireMember); a pending one is 403.
+    expect((await call('POST', `/cases/${k.id}/block`, b.token, { memberId: t.id })).status).toBe(401);
+    expect((await call('POST', `/cases/${k.id}/block`, p.token, { memberId: t.id })).status).toBe(403);
+    expect(await events(k.id, 'block')).toEqual([]);
+  });
+
+  it('a first vote whose caster left the committee is replaced, not completed', async () => {
+    const [a, b, c3, t] = [await member(), await member(), await member(), await member()];
+    const k = await makeCase([a, b, c3, t]);
+    await call('POST', `/cases/${k.id}/block`, a.token, { memberId: t.id });
+    await env.TIP_DB.prepare("UPDATE tip_members SET status = 'inactive' WHERE id = ?").bind(a.id).run();
+    expect(await (await call('POST', `/cases/${k.id}/block`, b.token, { memberId: t.id })).json()).toEqual({ effective: false });
     expect(await listIds(t)).toEqual([k.id]);
+    expect(await (await call('POST', `/cases/${k.id}/block`, c3.token, { memberId: t.id })).json()).toEqual({ effective: true });
+    expect(await listIds(t)).toEqual([]);
   });
 
   it('blocks follow the member across re-enrolment', async () => {

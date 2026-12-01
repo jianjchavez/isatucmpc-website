@@ -49,14 +49,14 @@ const retention = (c: MC) => {
   return Number.isFinite(n) && n > 0 ? n : 5;
 };
 
-/** SQL: member `member` is blocked from case `caseCol`. A block counts only while two distinct active Ethics
- *  members, neither of them the target, have recorded it (spec 7). Reused by activation (members.ts). */
+/** SQL: member `member` is blocked from case `caseCol`: two distinct blockers, neither the target. Blockers are
+ *  validated as active Ethics members when they cast the block (blockMember), not here, so an effective block
+ *  stays in force after a blocker leaves the committee. Reused by activation (members.ts). */
 export const blockedSql = (caseCol: string, member: string) => `EXISTS (SELECT 1 FROM tip_blocks b
-  JOIN tip_members b1 ON b1.id = b.blocked_by_1 AND b1.role = 'ethics' AND b1.status = 'active'
-  JOIN tip_members b2 ON b2.id = b.blocked_by_2 AND b2.role = 'ethics' AND b2.status = 'active'
-  WHERE b.case_id = ${caseCol} AND b.member_id = ${member} AND b.blocked_by_1 <> b.blocked_by_2
-    AND b.blocked_by_1 <> b.member_id AND b.blocked_by_2 <> b.member_id)`;
+  WHERE b.case_id = ${caseCol} AND b.member_id = ${member} AND b.blocked_by_1 IS NOT NULL AND b.blocked_by_2 IS NOT NULL
+    AND b.blocked_by_1 <> b.blocked_by_2 AND b.blocked_by_1 <> b.member_id AND b.blocked_by_2 <> b.member_id)`;
 const BLOCKED = blockedSql('c.id', '?1');
+const FIRST_VALID = "EXISTS (SELECT 1 FROM tip_members f WHERE f.id = tip_blocks.blocked_by_1 AND f.role = 'ethics' AND f.status = 'active')";
 const GRANTED = 'EXISTS (SELECT 1 FROM tip_grants g WHERE g.case_id = c.id AND g.member_id = ?1 AND g.revoked_at IS NULL)';
 /** Cases this member may see; binds ?1 = member id. */
 const visible = (c: MC) => `c.disposed_at IS NULL AND NOT ${BLOCKED}${c.var.member.role === 'audit' ? ` AND ${GRANTED}` : ''}`;
@@ -241,7 +241,9 @@ export async function revokeGrant(c: MC) {
   return c.json({ ok: true });
 }
 
-/** POST /cases/:id/block (active Ethics, not the target): records the caller as the first or second blocker. */
+/** POST /cases/:id/block (active Ethics, not the target): records the caller as the first or second blocker.
+ *  The caller is an active Ethics member (route guard). A first vote whose caster is no longer an active Ethics
+ *  member is replaced by the caller's vote instead of being completed, so both blockers were valid when cast. */
 export async function blockMember(c: MC) {
   const id = await access(c);
   if (id instanceof Response) return id;
@@ -256,7 +258,10 @@ export async function blockMember(c: MC) {
   // One transaction; the event is written only if the upsert changed a row (changes() of the previous statement).
   const [res] = await db.batch([
     db.prepare(`INSERT INTO tip_blocks (case_id, member_id, blocked_by_1, created_at) VALUES (?, ?, ?, ?)
-      ON CONFLICT (case_id, member_id) DO UPDATE SET blocked_by_2 = excluded.blocked_by_1
+      ON CONFLICT (case_id, member_id) DO UPDATE SET
+        blocked_by_2 = CASE WHEN ${FIRST_VALID} THEN excluded.blocked_by_1 END,
+        blocked_by_1 = CASE WHEN ${FIRST_VALID} THEN tip_blocks.blocked_by_1 ELSE excluded.blocked_by_1 END,
+        created_at = CASE WHEN ${FIRST_VALID} THEN tip_blocks.created_at ELSE excluded.created_at END
       WHERE tip_blocks.blocked_by_2 IS NULL AND tip_blocks.blocked_by_1 <> excluded.blocked_by_1`).bind(id, target.id, me, now),
     db.prepare("INSERT INTO tip_events (case_id, member_id, kind, at, detail) SELECT ?, ?, 'block', ?, ? WHERE changes() > 0")
       .bind(id, me, now, target.id),
