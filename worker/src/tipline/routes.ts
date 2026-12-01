@@ -17,13 +17,15 @@ tipline.use(
   '*',
   cors({
     origin: (origin, c) => (allowedOrigins(c.env).includes(origin) ? origin : null),
-    allowMethods: ['GET', 'POST', 'OPTIONS'],
-    allowHeaders: ['content-type', 'authorization'],
+    allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    allowHeaders: ['content-type', 'authorization', 'x-upload-token', 'x-iv'],
     maxAge: 86400,
   }),
 );
 
-tipline.post('*', async (c, next) => {
+// Every state-changing method must come from the site (GET and preflight are exempt).
+tipline.use('*', async (c, next) => {
+  if (c.req.method === 'GET' || c.req.method === 'OPTIONS') return next();
   const origin = c.req.header('origin');
   if (!origin || !allowedOrigins(c.env).includes(origin)) return c.json({ error: 'forbidden' }, 403);
   await next();

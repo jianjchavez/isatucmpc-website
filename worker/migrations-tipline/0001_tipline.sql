@@ -76,9 +76,13 @@ CREATE TABLE tip_files (
 );
 CREATE INDEX tip_files_case ON tip_files (case_id, message_id);
 
+-- Re-enrolment adds a NEW row and sets the old one inactive, so the event history keeps
+-- which key opened what. A username is unique only among rows that are not inactive.
 CREATE TABLE tip_members (
   id TEXT PRIMARY KEY,
-  username TEXT NOT NULL UNIQUE,
+  username TEXT NOT NULL,
+  display_name TEXT NOT NULL,                -- printed on watermarks
+  display_role TEXT NOT NULL,                -- copied from the invite
   role TEXT NOT NULL CHECK (role IN ('ethics', 'audit')),
   password_hash BLOB,
   password_salt BLOB,
@@ -91,6 +95,7 @@ CREATE TABLE tip_members (
   activated_at TEXT,
   deactivated_at TEXT
 );
+CREATE UNIQUE INDEX tip_members_username_live ON tip_members (lower(username)) WHERE status <> 'inactive';
 
 -- Effective only when both blocked_by_1 and blocked_by_2 are set.
 CREATE TABLE tip_blocks (

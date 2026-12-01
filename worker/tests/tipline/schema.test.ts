@@ -25,6 +25,19 @@ describe('tipline schema', () => {
     expect(await cols('tip_invites')).toEqual(['id', 'token_hash', 'role', 'display_role', 'activate_on_enroll', 'expires_at', 'used_at']);
     expect(await cols('tip_upload_tokens')).toEqual(['token_hash', 'case_id', 'message_id', 'slot', 'expires_at', 'used_at']);
     expect(await cols('tip_counters')).toEqual(['year', 'last_no']);
+    const members = (await db().prepare('PRAGMA table_info(tip_members)').all<{ name: string; notnull: number }>()).results;
+    expect(members.filter(c => c.notnull).map(c => c.name)).toEqual(expect.arrayContaining(['display_name', 'display_role']));
+  });
+
+  it('re-enrolment may reuse a username only while the older row is inactive', async () => {
+    const add = (id: string, username: string, status: string) =>
+      db().prepare("INSERT INTO tip_members (id, username, display_name, display_role, role, status) VALUES (?, ?, 'A. Member', 'Chair', 'ethics', ?)")
+        .bind(id, username, status).run();
+    await add('m1', 'chair', 'inactive');
+    await add('m2', 'chair', 'active');
+    await expect(add('m3', 'Chair', 'pending')).rejects.toThrow(/UNIQUE/);
+    await add('m4', 'other', 'invited');
+    await expect(add('m5', 'OTHER', 'active')).rejects.toThrow(/UNIQUE/);
   });
 
   it('tip_reporter_keys requires the wrapped key, both salts and the auth hash', async () => {
@@ -43,9 +56,9 @@ describe('tipline schema', () => {
   });
 
   // The pattern is applied per snake_case word, so "recipient" or "relationship" (which merely
-  // contain the letters "ip") are not false positives; a column named ip, client_ip, user_agent or ua is caught.
+  // contain the letters "ip") are not false positives; ip, client_ip, user_agent, ua, *_addr, remote_*, agent are caught.
   it('no tipline table has a column matching /ip|user_agent|ua$/', async () => {
-    const suspicious = /(^|_)(ip|ip_address|user_agent|useragent|ua)(_|$)/;
+    const suspicious = /(^|_)(ip|ip_address|user_agent|useragent|ua|addr|remote|agent)(_|$)/;
     const offenders: string[] = [];
     for (const table of await tables()) {
       for (const col of await cols(table)) if (suspicious.test(col)) offenders.push(`${table}.${col}`);
