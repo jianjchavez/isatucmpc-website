@@ -6,6 +6,7 @@ import { capBody, getRecipients, MAX_BODY_BYTES, MAX_FILES_BYTES, submitReport, 
 import { getSalts, getThread, postReply } from './followup';
 import { requireActive, requireActiveEthics, requireMember, type MemberApp } from './auth';
 import { activate, createInvite, deactivate, enroll, listMembers, login } from './members';
+import { blockMember, getCase, getFile, grantCase, listCases, printCase, revokeGrant } from './cases';
 
 export const tipline = new Hono<MemberApp>();
 
@@ -60,6 +61,15 @@ tipline.post('/invites', capBody(4 * 1024), requireMember, requireActiveEthics, 
 tipline.get('/members', requireMember, requireActive, listMembers);
 tipline.post('/members/:id/activate', capBody(MAX_BODY_BYTES), requireMember, requireActiveEthics, activate);
 tipline.post('/members/:id/deactivate', capBody(4 * 1024), requireMember, requireActiveEthics, deactivate);
+
+// Case access (spec 4.3, 4.6, 8.3): below the /cases guards; opens, file opens and prints are logged first.
+tipline.get('/cases', listCases);
+tipline.get('/cases/:id', getCase);
+tipline.get('/cases/:id/files/:fileId', getFile);
+tipline.post('/cases/:id/print', capBody(4 * 1024), printCase);
+tipline.post('/cases/:id/grants', capBody(4 * 1024), requireActiveEthics, grantCase);
+tipline.delete('/cases/:id/grants/:memberId', requireActiveEthics, revokeGrant);
+tipline.post('/cases/:id/block', capBody(4 * 1024), requireActiveEthics, blockMember);
 
 // Never fall back to Hono's default handler, which logs the error.
 tipline.onError((_err, c) => c.json({ error: 'server-error' }, 500));
