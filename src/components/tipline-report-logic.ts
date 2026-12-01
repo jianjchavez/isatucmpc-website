@@ -59,6 +59,7 @@ export function reportOutcome(status: number, error?: string): { stale: boolean;
   if (status === 400 && error === 'recipients-stale') return { stale: true, message: STALE_MESSAGE };
   if (status === 400 && error === 'turnstile-failed') return { stale: false, message: 'The security check failed. Please try again.' };
   if (status === 429) return { stale: false, message: 'Too many requests. Please wait a minute and try again.' };
+  if (status === 503 && error === 'no-recipients') return { stale: false, message: 'The online form is not taking reports yet. Please use the drop box or tell an Ethics Committee member.' };
   return { stale: false, message: 'The report could not be sent. Please try again, or use the drop box.' };
 }
 

@@ -151,6 +151,15 @@ describe('tipline public intake', () => {
     expect(recipients.find(r => r.fingerprint === memberA.fingerprint)).toEqual({ fingerprint: memberA.fingerprint, pub: memberA.pub, role: 'Member', kind: 'member' });
   });
 
+  it('refuses a report with 503 no-recipients while no Ethics key is active (the vault alone is not enough)', async () => {
+    await env.TIP_DB.prepare("UPDATE tip_members SET status = 'inactive' WHERE role = 'ethics'").run();
+    const { body } = await buildSubmission();
+    const res = await postReport(body);
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'no-recipients' });
+    expect((await env.TIP_DB.prepare('SELECT COUNT(*) AS n FROM tip_cases').first<{ n: number }>())!.n).toBe(0);
+  });
+
   it('rejects without a valid Turnstile token', async () => {
     const { body } = await buildSubmission();
     const missing = await postReport({ ...body, turnstile: '' });

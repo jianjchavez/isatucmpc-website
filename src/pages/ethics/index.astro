@@ -2,10 +2,10 @@
 // Committee viewer (spec 5): noindex, no-store (public/_headers), no analytics, no Turnstile.
 import EthicsShell from '~/components/EthicsShell.astro';
 import EthicsViewer from '~/components/EthicsViewer.astro';
-import { TIPLINE_LIVE } from '~/data/tipline';
+import { TIPLINE_COMMITTEE_LIVE } from '~/data/tipline';
 ---
 <EthicsShell title="Ethics Committee" description="Ethics Committee case viewer (committee members only)." noIndex={true} thirdParty={false}>
-  {TIPLINE_LIVE ? <EthicsViewer /> : (
+  {TIPLINE_COMMITTEE_LIVE ? <EthicsViewer /> : (
     <div class="bg-white border-t-[3px] border-orange rounded-b-lg p-6 md:p-8 max-w-xl">
       <h1 class="text-2xl">Not yet open</h1>
       <p class="mt-3 text-sm text-ink">The Ethics Committee viewer is not yet open. Concerns can be raised through the channels on <a href="/ethics-tipline/" class="text-link font-semibold">Report a concern</a>.</p>

@@ -69,9 +69,10 @@ export async function showCaseList(): Promise<void> {
   $('ev-list').hidden = false;
 }
 
-export async function openCase(row: CaseRow): Promise<void> {
+/** `afterAction`: a reload after the member's own action, logged with that purpose and not counted as an opening. */
+export async function openCase(row: CaseRow, afterAction = false): Promise<void> {
   revokeBlobs();
-  const data = await api<CaseData>(`/cases/${row.id}`);
+  const data = await api<CaseData>(`/cases/${row.id}${afterAction ? '?purpose=after-action' : ''}`);
   const opened = await openCaseKey(data.myKey, row.id, session.key()!);
   const ck = 'ck' in opened ? opened.ck : null;
   let report: Report | null = null;
@@ -109,7 +110,7 @@ async function reopen(): Promise<void> {
   if (!current) return;
   const { cases } = await api<{ cases: CaseRow[] }>('/cases');
   const row = cases.find(c => c.id === current!.row.id);
-  await (row ? openCase(row) : showCaseList());
+  await (row ? openCase(row, true) : showCaseList());
 }
 
 async function attachments(files: CaseData['files']): Promise<HTMLElement> {
@@ -278,7 +279,9 @@ function log(): HTMLElement {
 }
 
 const detail = (e: CaseData['events'][number]) =>
-  (['block', 'grant', 'revoke'].includes(e.kind) ? session.name(e.detail) : e.kind === 'file_open' ? 'attachment' : e.detail ?? '');
+  (['block', 'grant', 'revoke'].includes(e.kind) ? session.name(e.detail) : e.kind === 'file_open' ? 'attachment'
+    : e.kind === 'open' ? OPEN_PURPOSE[e.detail ?? ''] ?? '' : e.detail ?? '');
+const OPEN_PURPOSE: Record<string, string> = { 'after-action': 'reload after an action', activation: 'key activation (re-sealing)' };
 
 /** Runs a case action, then reloads the case (a logged open) so the record on screen is current. */
 async function act(out: HTMLElement, path: string, body: unknown, method = 'POST'): Promise<void> {
@@ -290,6 +293,7 @@ async function act(out: HTMLElement, path: string, body: unknown, method = 'POST
     }
     await reopen();
   } catch (e) {
+    if ((e as { status?: number }).status === 401) throw e; // the button handler locks the viewer
     say(out, e instanceof Error ? e.message : 'The action failed.', false);
   }
 }

@@ -148,6 +148,7 @@ export async function logOffline(c: MC) {
   const body = b as unknown as SealedIn & { channel: string };
   const covered = await keysCoverRecipients(e, body);
   if (covered === null) return c.json({ error: 'not-configured' }, 503);
+  if (covered === 'no-recipients') return c.json({ error: 'no-recipients' }, 503);
   if (!covered) return c.json({ error: 'recipients-stale' }, 400);
   // The `logged` event (detail = channel) is written in the same batch as the case.
   const stored = await storeReport(e, body, body.channel, c.var.member.id,

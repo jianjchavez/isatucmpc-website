@@ -78,6 +78,7 @@ describe('reportOutcome', () => {
     expect(reportOutcome(400, 'turnstile-failed')).toEqual({ stale: false, message: 'The security check failed. Please try again.' });
     expect(reportOutcome(429)!.message).toMatch(/too many requests/i);
     expect(reportOutcome(503, 'not-configured')!.message).toMatch(/drop box/i);
+    expect(reportOutcome(503, 'no-recipients')!.message).toMatch(/not taking reports yet[\s\S]*drop box/i);
   });
 });
 

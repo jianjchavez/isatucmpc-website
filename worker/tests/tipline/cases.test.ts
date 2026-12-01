@@ -117,6 +117,20 @@ describe('case access is logged', () => {
     expect(body.stepAsides).toEqual([]);
   });
 
+  it('an open may carry a whitelisted purpose; after-action opens are logged but not counted as openings', async () => {
+    const a = await member();
+    const k = await makeCase([a]);
+    expect((await call('GET', `/cases/${k.id}`, a.token)).status).toBe(200);
+    expect((await call('GET', `/cases/${k.id}?purpose=after-action`, a.token)).status).toBe(200);
+    expect((await call('GET', `/cases/${k.id}?purpose=activation`, a.token)).status).toBe(200);
+    expect((await call('GET', `/cases/${k.id}?purpose=<script>`, a.token)).status).toBe(200);
+    expect((await events(k.id, 'open')).map(e => e.detail)).toEqual([null, 'after-action', 'activation', null]);
+    const { cases } = await (await call('GET', '/cases', a.token)).json<{ cases: { openCount: number }[] }>();
+    expect(cases[0].openCount).toBe(3);
+    const view = await (await call('GET', `/cases/${k.id}`, a.token)).json<any>();
+    expect(view.events.filter((e: any) => e.kind === 'open').map((e: any) => e.detail)).toEqual([null, null, 'activation', 'after-action', null]);
+  });
+
   it('file_open and print are logged', async () => {
     const a = await member();
     const k = await makeCase([a]);

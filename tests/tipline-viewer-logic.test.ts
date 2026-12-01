@@ -6,6 +6,7 @@ import {
   quarterRange, rekeyCaseIds, watermarkText,
 } from '~/components/tipline-viewer-logic';
 import { openCaseKey, rekeyForTarget, unlockPrivateKey } from '~/components/tipline-viewer-keys';
+import { handleActionError } from '~/components/tipline-viewer-logic';
 import {
   PBKDF2_ITERATIONS, __setIterationsForTest, generateKeyPair, newContentKey, open, openBytes, protectPrivateKey, seal,
   sealBytes, unwrapContentKey, wrapContentKey,
@@ -83,6 +84,20 @@ describe('labels and helpers', () => {
   });
 });
 
+describe('action errors', () => {
+  it('handleActionError locks on 401 and shows the message otherwise', () => {
+    const show = vi.fn(), lock = vi.fn();
+    handleActionError(Object.assign(new Error('The session ended. Sign in again.'), { status: 401 }), show, lock);
+    expect(lock).toHaveBeenCalledTimes(1);
+    expect(show).not.toHaveBeenCalled();
+    handleActionError(Object.assign(new Error('That is already recorded.'), { status: 409 }), show, lock);
+    handleActionError(new Error(''), show, lock);
+    handleActionError('odd', show, lock);
+    expect(show.mock.calls.map(c => c[0])).toEqual(['That is already recorded.', 'The action failed.', 'The action failed.']);
+    expect(lock).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('activation exclusion', () => {
   const b = (memberId: string, blockedBy1: string | null, blockedBy2: string | null) => ({ memberId, blockedBy1, blockedBy2 });
   it('blockEffective mirrors the Worker rule: two distinct blockers, neither the target', () => {
@@ -157,7 +172,9 @@ describe('no storage of secrets', () => {
     }
   });
   const assets = existsSync('dist/_astro') ? readdirSync('dist/_astro').filter(f => f.endsWith('.js')) : [];
-  it.skipIf(!assets.length)('viewer source never calls localStorage/sessionStorage with key material', () => {
+  const viewerBundle = assets.some(f => f.startsWith('EthicsViewer.astro'));
+  if (!viewerBundle) console.warn('Skipping the built-JS storage guard: no EthicsViewer bundle in dist/_astro. Run ./node_modules/.bin/astro build first.');
+  it.skipIf(!viewerBundle)('built JS (every dist/_astro bundle, viewer included) never puts privPkcs8 or passphrase within 300 characters of localStorage/sessionStorage', () => {
     for (const f of assets) {
       const js = readFileSync(`dist/_astro/${f}`, 'utf8');
       expect(js, f).not.toMatch(/(privPkcs8|passphrase)[\s\S]{0,300}(localStorage|sessionStorage)|(localStorage|sessionStorage)[\s\S]{0,300}(privPkcs8|passphrase)/);

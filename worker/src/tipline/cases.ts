@@ -8,6 +8,7 @@ import { b64, iv, sha256Hex, shape } from './intake';
 
 const DAY = 86_400_000;
 const MANILA = 8 * 3600_000;
+const OPEN_PURPOSES = ['after-action', 'activation'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export type Flag = 'ack-overdue' | 'assess-overdue' | 'investigate-overdue' | 'feedback-overdue' | 'disposal-due';
@@ -94,7 +95,7 @@ export async function listCases(c: MC) {
       c.acknowledged_at, c.assessed_at, c.opened_investigation_at, c.reported_to_board_at, c.feedback_at, c.closed_at, c.disposed_at,
       c.files_expected,
       (SELECT COUNT(*) FROM tip_files f WHERE f.case_id = c.id AND f.message_id IS NULL) AS files_received,
-      (SELECT COUNT(*) FROM tip_events e WHERE e.case_id = c.id AND e.kind = 'open') AS open_count,
+      (SELECT COUNT(*) FROM tip_events e WHERE e.case_id = c.id AND e.kind = 'open' AND e.detail IS NOT 'after-action') AS open_count,
       (SELECT COUNT(*) FROM tip_events e WHERE e.case_id = c.id AND e.kind = 'print') AS print_count,
       (SELECT m.display_name FROM tip_events e LEFT JOIN tip_members m ON m.id = e.member_id
         WHERE e.case_id = c.id AND e.kind = 'open' ORDER BY e.id DESC LIMIT 1) AS last_opened_by,
@@ -117,7 +118,10 @@ export async function getCase(c: MC) {
   if (id instanceof Response) return id;
   const db = c.env.TIP_DB!;
   const me = c.var.member.id;
-  await logEvent(db, id, me, 'open', null, new Date().toISOString()).run();
+  // Optional purpose (whitelist; anything else is ignored): a reload after the member's own action, or an
+  // activating member re-sealing the case key. Every open is still logged; after-action opens are not counted.
+  const purpose = c.req.query('purpose');
+  await logEvent(db, id, me, 'open', purpose && OPEN_PURPOSES.includes(purpose) ? purpose : null, new Date().toISOString()).run();
 
   const [kase, key, files, messages, notes, asides, events, blocks, grants] = await Promise.all([
     db.prepare('SELECT report_ct, report_iv FROM tip_cases WHERE id = ? AND disposed_at IS NULL').bind(id).first<{ report_ct: string | null; report_iv: string | null }>(),

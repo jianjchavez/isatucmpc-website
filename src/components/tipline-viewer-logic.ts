@@ -98,6 +98,12 @@ const ERRORS: Record<string, string> = {
   'not-self': 'A member cannot do this for their own key.',
 };
 
+/** A failed action: an expired or refused session (401) locks the viewer; anything else is shown. */
+export function handleActionError(e: unknown, show: (msg: string) => void, lock: () => void): void {
+  if ((e as { status?: number } | null)?.status === 401) return lock();
+  show(e instanceof Error && e.message ? e.message : 'The action failed.');
+}
+
 /** A committee-facing message for a failed API call. */
 export const apiErrorText = (status: number, error?: string): string =>
   (error && ERRORS[error]) ?? (status === 404 ? 'Not found (the case may have been disposed).' : `The request failed (${status}${error ? `, ${error}` : ''}).`);

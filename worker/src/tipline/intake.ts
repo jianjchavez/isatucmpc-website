@@ -145,10 +145,12 @@ function parseReport(b: unknown): ReportIn | null {
 }
 
 /** keys must name exactly: every active Ethics key, the vault key and (when given) the reporter key, each with its kind.
- *  null = the tip line is not configured. */
-export async function keysCoverRecipients(e: Env, body: SealedIn): Promise<boolean | null> {
+ *  null = the tip line is not configured; 'no-recipients' = no Ethics key is active (the vault alone never receives
+ *  a report, so nobody could read it without opening the vault). */
+export async function keysCoverRecipients(e: Env, body: SealedIn): Promise<boolean | null | 'no-recipients'> {
   const list = await currentRecipients(e);
   if (!list) return null;
+  if (!list.some(r => r.kind === 'member')) return 'no-recipients';
   const expected = new Map<string, string>(list.map(r => [r.fingerprint, r.kind]));
   if (body.reporterKey) {
     if (!(await validKey(body.reporterKey.pub))) return false;
@@ -209,6 +211,7 @@ export async function submitReport(c: C) {
   if (!body.turnstile || !(await verifyTurnstile(e.TURNSTILE_SECRET, body.turnstile))) return c.json({ error: 'turnstile-failed' }, 400);
   const covered = await keysCoverRecipients(e, body);
   if (covered === null) return c.json({ error: 'not-configured' }, 503);
+  if (covered === 'no-recipients') return c.json({ error: 'no-recipients' }, 503);
   if (!covered) return c.json({ error: 'recipients-stale' }, 400);
   const stored = await storeReport(e, body, body.channel, null);
   if (!stored) return c.json({ error: 'case-exists' }, 409);

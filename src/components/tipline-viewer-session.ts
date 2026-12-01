@@ -26,6 +26,7 @@ export const session = {
 
 export function signIn(t: string, m: Me): void { token = t; me = m; }
 export function setKey(k: CryptoKey): void { priv = k; }
+export function dropKey(): void { priv = null; }
 
 /** Drops the token, the key and every decrypted blob URL. */
 export function wipe(): void {

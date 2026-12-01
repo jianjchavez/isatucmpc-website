@@ -26,11 +26,15 @@ const BTN = {
   outline: 'px-3 py-1.5 rounded-lg border-2 border-navy text-navy font-display font-bold text-xs disabled:opacity-50',
 };
 
+let buttonError: (e: unknown) => void = () => {};
+/** Where a failed button action goes (the viewer shows it in #ev-error, or locks on 401). */
+export function onButtonError(handler: (e: unknown) => void): void { buttonError = handler; }
+
 export function button(text: string, onClick: (b: HTMLButtonElement) => unknown, variant: keyof typeof BTN = 'outline'): HTMLButtonElement {
   const b = el('button', { className: BTN[variant], text, attrs: { type: 'button' } });
   b.addEventListener('click', async () => {
     b.disabled = true;
-    try { await onClick(b); } finally { b.disabled = false; }
+    try { await onClick(b); } catch (e) { buttonError(e); } finally { b.disabled = false; }
   });
   return b;
 }

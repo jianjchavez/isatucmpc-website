@@ -63,8 +63,8 @@ async function activate(m: Member, progress: (msg: string) => void): Promise<voi
     const { cases } = await api<{ cases: CaseRow[] }>('/cases');
     const opened: { caseId: string; ck: string; blocks: CaseData['blocks'] }[] = [];
     for (const [i, c] of cases.entries()) {
-      progress(`Re-sealing case keys: ${i + 1} of ${cases.length} (each one is a logged opening)…`);
-      const data = await api<CaseData>(`/cases/${c.id}`);
+      progress(`Re-sealing case keys: ${i + 1} of ${cases.length} (each one is logged as an activation opening)…`);
+      const data = await api<CaseData>(`/cases/${c.id}?purpose=activation`);
       const got = await openCaseKey(data.myKey, c.id, session.key()!);
       if (!('ck' in got)) throw new Error(`${c.code}: ${got.error}`);
       opened.push({ caseId: c.id, ck: got.ck, blocks: data.blocks });

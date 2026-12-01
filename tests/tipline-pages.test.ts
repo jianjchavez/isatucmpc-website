@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
-import { TIPLINE_LIVE } from '~/data/tipline';
+import { TIPLINE_COMMITTEE_LIVE, TIPLINE_LIVE } from '~/data/tipline';
 
 const REPORT = 'dist/ethics-tipline/index.html';
 const FOLLOW = 'dist/ethics-tipline/follow-up/index.html';
@@ -139,9 +139,14 @@ describe('committee viewer sources', () => {
   const viewerPage = readFileSync('src/pages/ethics/index.astro', 'utf8');
   const enrollPage = readFileSync('src/pages/ethics/enroll.astro', 'utf8');
   const comps = ['src/components/EthicsViewer.astro', 'src/components/EthicsEnroll.astro'].map(f => [f, readFileSync(f, 'utf8')] as const);
-  it('the viewer and enrol clients render only when TIPLINE_LIVE is on', () => {
-    expect(viewerPage).toContain('{TIPLINE_LIVE ? <EthicsViewer /> : (');
-    expect(enrollPage).toContain('{TIPLINE_LIVE ? <EthicsEnroll /> : (');
+  it('the viewer and enrol clients render only when TIPLINE_COMMITTEE_LIVE is on (separate from the public switch)', () => {
+    expect(viewerPage).toContain('{TIPLINE_COMMITTEE_LIVE ? <EthicsViewer /> : (');
+    expect(enrollPage).toContain('{TIPLINE_COMMITTEE_LIVE ? <EthicsEnroll /> : (');
+    for (const p of [viewerPage, enrollPage]) expect(p).not.toMatch(/\bTIPLINE_LIVE\b/);
+  });
+  it('both switches default to off', () => {
+    expect(TIPLINE_LIVE).toBe(false);
+    expect(TIPLINE_COMMITTEE_LIVE).toBe(false);
   });
   it('both /ethics/ pages are noindex and opt out of third-party scripts', () => {
     for (const p of [viewerPage, enrollPage]) {
@@ -191,12 +196,39 @@ describe.skipIf(!viewerBuilt)('built committee pages', () => {
   it('the footer shows a commit', () => {
     for (const html of pages) expect(html).toMatch(/Deployed commit <code[^>]*>[0-9a-z]{3,8}<\/code>/);
   });
-  it.skipIf(TIPLINE_LIVE)('not-yet-open state carries no viewer code', () => {
+  it.skipIf(TIPLINE_COMMITTEE_LIVE)('not-yet-open state carries no viewer code', () => {
     for (const html of pages) {
       expect(html).toMatch(/not yet open/i);
       expect(html).not.toMatch(/Ethics(Viewer|Enroll)[^"']*\.js/);
       expect(html).not.toContain('id="ev-signin"');
       expect(html).not.toContain('id="en-form"');
     }
+  });
+});
+
+describe('committee viewer behavior (source)', () => {
+  const app = readFileSync('src/components/tipline-viewer-app.ts', 'utf8');
+  it('pagehide runs the full wipe without reloading; a page restored from the back-forward cache reloads', () => {
+    const hide = app.match(/addEventListener\('pagehide', ([^\n]*)\)/)?.[1] ?? '';
+    expect(hide).toContain('wipeScreen');
+    expect(hide).not.toContain('reload');
+    expect(app).toMatch(/addEventListener\('pageshow', \(?e\)? => \{?\s*if \(\(e as PageTransitionEvent\)\.persisted\) location\.reload\(\)/);
+    const wipe = app.slice(app.indexOf('function wipeScreen'), app.indexOf('function lockNow'));
+    for (const part of ['wipe()', 'closeCase()', 'clearSheet()', "'ev-case'", "'ev-offline-out'", "'ev-invite-out'", "'ev-app'"]) expect(wipe, part).toContain(part);
+  });
+  it('reloads after an action and activation openings are labeled with their purpose', () => {
+    expect(readFileSync('src/components/tipline-viewer-case.ts', 'utf8')).toContain("'?purpose=after-action'");
+    expect(readFileSync('src/components/tipline-viewer-admin.ts', 'utf8')).toContain('?purpose=activation');
+  });
+  it('the idle lock starts at sign-in, before the unlock or pending screen', () => {
+    const signin = app.slice(app.indexOf("signin.addEventListener('submit'"), app.indexOf("unlock.addEventListener('submit'"));
+    expect(signin).toMatch(/startIdleLock\(\)[\s\S]*ev-pending/);
+  });
+  it('a failure after the key is unlocked (loading members) drops the key', () => {
+    const unlock = app.slice(app.indexOf("unlock.addEventListener('submit'"));
+    expect(unlock.slice(unlock.indexOf('catch'))).toMatch(/dropKey\(\)/);
+  });
+  it('action errors reach the page: the shared button handler is wired to the error box and 401 locks', () => {
+    expect(app).toMatch(/onButtonError\(e => handleActionError\(e, msg => say\(err, msg, false\), lockNow\)\)/);
   });
 });
