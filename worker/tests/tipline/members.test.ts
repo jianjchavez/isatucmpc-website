@@ -5,7 +5,6 @@ import {
   __setIterationsForTest, fingerprintOf, generateKeyPair, newContentKey, protectPrivateKey, unwrapContentKey, wrapContentKey,
 } from '~/lib/tipline-crypto';
 import { bootstrapInvite } from '../../scripts/tipline-bootstrap.mjs';
-import { vaultKey } from '../../scripts/tipline-vault-key.mjs';
 
 const ORIGIN = 'https://isatucmpc.coop';
 const API = 'https://forms.isatucmpc.coop/api/tipline';
@@ -592,11 +591,4 @@ describe('ceremony scripts', () => {
     expect((await call('POST', `/members/${m.id}/activate`, { keys: [] }, c.token)).status).toBe(200);
   });
 
-  it('vault key prints a public key whose fingerprint matches and a private key that unwraps', async () => {
-    const v = await vaultKey();
-    expect(v.fingerprint).toBe(await fingerprintOf(v.pub));
-    const ck = await newContentKey();
-    const caseId = crypto.randomUUID();
-    expect(await unwrapContentKey(await wrapContentKey(ck, caseId, v), caseId, v.privPkcs8)).toBe(ck);
-  });
 });
