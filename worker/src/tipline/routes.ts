@@ -4,8 +4,10 @@ import { cors } from 'hono/cors';
 import { tiplineOn, type TiplineEnv } from './env';
 import { capBody, getRecipients, MAX_BODY_BYTES, MAX_FILES_BYTES, submitReport, uploadFile } from './intake';
 import { getSalts, getThread, postReply } from './followup';
+import { requireActive, requireActiveEthics, requireMember, type MemberApp } from './auth';
+import { activate, createInvite, deactivate, enroll, listMembers, login } from './members';
 
-export const tipline = new Hono<{ Bindings: TiplineEnv }>();
+export const tipline = new Hono<MemberApp>();
 
 // The gate comes first: when off or unbound, nothing (not even CORS) reveals the routes exist.
 tipline.use('*', async (c, next) => {
@@ -45,6 +47,17 @@ tipline.put('/reports/:caseId/files/:slot', capBody(MAX_FILES_BYTES), uploadFile
 tipline.post('/follow-up/salts', capBody(4 * 1024), getSalts);
 tipline.post('/follow-up', capBody(4 * 1024), getThread);
 tipline.post('/follow-up/messages', capBody(MAX_BODY_BYTES), postReply);
+
+// Committee (spec 4.3-4.6): signed bearer token; status is re-read on every request.
+tipline.post('/auth/enroll', capBody(16 * 1024), enroll);
+tipline.post('/auth/login', capBody(4 * 1024), login);
+tipline.post('/invites', capBody(4 * 1024), requireMember, requireActiveEthics, createInvite);
+tipline.get('/members', requireMember, requireActive, listMembers);
+tipline.post('/members/:id/activate', capBody(MAX_BODY_BYTES), requireMember, requireActiveEthics, activate);
+tipline.post('/members/:id/deactivate', capBody(4 * 1024), requireMember, requireActiveEthics, deactivate);
+// Case routes (Task 6) are for active key holders only; the guard is in place before they exist.
+tipline.use('/cases', requireMember, requireActive);
+tipline.use('/cases/*', requireMember, requireActive);
 
 // Never fall back to Hono's default handler, which logs the error.
 tipline.onError((_err, c) => c.json({ error: 'server-error' }, 500));

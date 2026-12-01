@@ -29,7 +29,7 @@ export const b64 = (v: unknown, max = 1024): v is string => typeof v === 'string
 export const iv = (v: unknown): v is string => b64(v) && v.length === IV_LEN;
 /** Salts are exactly 16 bytes, so follow-up's fake salts for unknown codes have the same shape (spec 7). */
 export const SALT_BYTES = 16;
-const salt = (v: unknown): v is string => b64(v) && v.length === 22;
+export const salt = (v: unknown): v is string => b64(v) && v.length === 22;
 /** A plain object with exactly these keys: unknown fields are refused, so nothing extra is ever stored. */
 export const shape = (o: unknown, keys: string[]): o is Record<string, unknown> =>
   !!o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length === keys.length && keys.every(k => Object.hasOwn(o, k));
@@ -44,7 +44,7 @@ const randomB64 = (n: number) =>
   btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(n)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
 /** Same fingerprint as src/lib/tipline-crypto.ts: first 8 bytes of SHA-256(raw key), 4 groups of 4 hex. */
-async function fingerprintOf(pub: string): Promise<string> {
+export async function fingerprintOf(pub: string): Promise<string> {
   return hex(await crypto.subtle.digest('SHA-256', fromB64(pub))).slice(0, 16).toUpperCase().match(/.{4}/g)!.join(' ');
 }
 
@@ -52,7 +52,7 @@ async function fingerprintOf(pub: string): Promise<string> {
 export const capBody = (maxSize: number) => bodyLimit({ maxSize, onError: c => c.json({ error: 'too-large' }, 413) });
 
 /** Runs after the response when there is an execution context; failures are swallowed. */
-export async function inBackground(c: C, work: Promise<unknown>): Promise<void> {
+export async function inBackground(c: { executionCtx: ExecutionContext }, work: Promise<unknown>): Promise<void> {
   const p = work.catch(() => {});
   try {
     c.executionCtx.waitUntil(p);
@@ -73,13 +73,13 @@ export async function issueUploads(db: D1Database, caseId: string, messageId: st
   return { uploads, statements };
 }
 
-async function limited(c: C): Promise<boolean> {
+export async function limited(c: C, prefix = 'tip'): Promise<boolean> {
   const ip = c.req.header('cf-connecting-ip') ?? 'unknown';
-  return !(await env(c).PUBLIC_RL.limit({ key: `tip:${ip}` })).success;
+  return !(await env(c).PUBLIC_RL.limit({ key: `${prefix}:${ip}` })).success;
 }
 
 /** The vault public key must be a raw P-256 key; anything else means the tip line is not configured. */
-async function validKey(pub: string | undefined): Promise<boolean> {
+export async function validKey(pub: string | undefined): Promise<boolean> {
   if (!b64(pub, 128)) return false;
   try {
     await crypto.subtle.importKey('raw', fromB64(pub), { name: 'ECDH', namedCurve: 'P-256' }, false, []);

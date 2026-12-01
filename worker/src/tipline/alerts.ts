@@ -27,3 +27,23 @@ export async function alertNewReply(env: { TIP_DB: D1Database; RESEND_API_KEY: s
     from: FROM, to: [r.alert_email], subject: `New message on ${code}`, html: `<p>${escapeHtml(text)}</p>`,
   })));
 }
+
+/** A key was activated or deactivated: every active key holder and the Board Chair (spec 4.4, 9).
+ *  Names roles and fingerprints only; no case data. `by` is e.g. "Ethics Committee Chair, key XXXX ...". */
+export async function alertKeyChange(
+  env: { TIP_DB: D1Database; RESEND_API_KEY: string; TIPLINE_RECIPIENT_ALERT_TO?: string },
+  change: 'activated' | 'deactivated',
+  target: { role: string; fingerprint: string },
+  by: string,
+): Promise<void> {
+  const { results } = await env.TIP_DB.prepare(
+    "SELECT alert_email FROM tip_members WHERE status = 'active' AND alert_email IS NOT NULL AND alert_email <> ''",
+  ).all<{ alert_email: string }>();
+  const to = new Set(results.map(r => r.alert_email));
+  if (env.TIPLINE_RECIPIENT_ALERT_TO) to.add(env.TIPLINE_RECIPIENT_ALERT_TO);
+  const text = `Ethics tip line key ${target.fingerprint} (${target.role}) was ${change} by ${by}. `
+    + 'If this was not expected, tell the Ethics Committee and the Board Chair.';
+  await Promise.all([...to].map(addr => resend(env, {
+    from: FROM, to: [addr], subject: `Ethics tip line key ${change}`, html: `<p>${escapeHtml(text)}</p>`,
+  })));
+}
