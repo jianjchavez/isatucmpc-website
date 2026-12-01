@@ -166,7 +166,7 @@ export async function keysCoverRecipients(e: Env, body: SealedIn): Promise<boole
 
 /** Writes a validated, covered report in one batch: case row, wrapped keys, reporter key (if any), upload tokens.
  *  Returns null when the case id is taken. */
-export async function storeReport(e: Env, body: SealedIn, channel: string, loggedBy: string | null) {
+export async function storeReport(e: Env, body: SealedIn, channel: string, loggedBy: string | null, extra: D1PreparedStatement[] = []) {
   if (await e.TIP_DB.prepare('SELECT 1 FROM tip_cases WHERE id = ?').bind(body.caseId).first()) return null;
   const now = new Date();
   const receivedAt = now.toISOString();
@@ -184,6 +184,7 @@ export async function storeReport(e: Env, body: SealedIn, channel: string, logge
     ...(r ? [e.TIP_DB.prepare('INSERT INTO tip_reporter_keys (case_id, wrapped_priv, wrap_salt, auth_salt, auth_hash) VALUES (?, ?, ?, ?, ?)')
       .bind(body.caseId, `${r.wrappedPriv.iv}.${r.wrappedPriv.ct}`, r.wrappedPriv.salt, r.authSalt, await sha256Hex(r.authToken))] : []),
     ...tokenStatements,
+    ...extra,
   ];
   try {
     await e.TIP_DB.batch(statements);
@@ -263,9 +264,10 @@ export async function uploadFile(c: C) {
     inserted = await e.TIP_DB.prepare(`INSERT INTO tip_files (id, case_id, message_id, r2_key, size, iv, created_at)
     SELECT ?, ?, ?, ?, ?, ?, ?
     WHERE (SELECT COALESCE(SUM(size), 0) FROM tip_files WHERE case_id = ? AND message_id IS ?) + ? <= ?
-      AND (SELECT COALESCE(SUM(size), 0) FROM tip_files WHERE case_id = ?) + ? <= ?`)
+      AND (SELECT COALESCE(SUM(size), 0) FROM tip_files WHERE case_id = ?) + ? <= ?
+      AND EXISTS (SELECT 1 FROM tip_cases WHERE id = ? AND disposed_at IS NULL)`)
     .bind(crypto.randomUUID(), caseId, valid.message_id, r2Key, bytes.length, fileIv, now,
-      caseId, valid.message_id, bytes.length, MAX_FILES_BYTES, caseId, bytes.length, MAX_CASE_FILES_BYTES).run();
+      caseId, valid.message_id, bytes.length, MAX_FILES_BYTES, caseId, bytes.length, MAX_CASE_FILES_BYTES, caseId).run();
   } catch (err) {
     await e.TIP_FILES.delete(r2Key);
     throw err;

@@ -83,8 +83,8 @@ tipline.post('/cases/:id/notes', capBody(MAX_BODY_BYTES), postNote);
 tipline.post('/cases/:id/step-aside', capBody(64 * 1024), stepAside);
 tipline.post('/cases/:id/dispose', capBody(4 * 1024), requireActiveEthics, dispose);
 
-// Figures (spec 4.3.7): counts only; any active member.
-tipline.get('/stats', requireMember, requireActive, getStats);
+// Figures (spec 4.3.7): counts only, whole quarters, Ethics only.
+tipline.get('/stats', requireMember, requireActiveEthics, getStats);
 
 // Never fall back to Hono's default handler, which logs the error.
 tipline.onError((_err, c) => c.json({ error: 'server-error' }, 500));

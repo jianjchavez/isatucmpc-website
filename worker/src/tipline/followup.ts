@@ -156,6 +156,6 @@ export async function postReply(c: C) {
     ...statements,
   ]);
   if (!inserted.meta.changes) return c.json({ error: 'reply-limit' }, 409);
-  await inBackground(c, alertNewReply(e, body.code as string));
+  await inBackground(c, alertNewReply(e, row.case_id, body.code as string));
   return c.json({ messageId, uploads }, 201);
 }

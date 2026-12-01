@@ -89,7 +89,7 @@ export async function postMessage(c: MC) {
     db(c).prepare(`INSERT INTO tip_messages (id, case_id, author, member_id, created_at, body_ct, iv) VALUES (?, ?, 'member', ?, ?, ?, ?)`)
       .bind(messageId, id, c.var.member.id, now, b.body.ct, b.body.iv),
     logEvent(db(c), id, c.var.member.id, 'message', null, now),
-    ...(final ? [db(c).prepare('UPDATE tip_cases SET feedback_at = COALESCE(feedback_at, ?) WHERE id = ?').bind(now, id)] : []),
+    ...(final ? [db(c).prepare('UPDATE tip_cases SET feedback_at = COALESCE(feedback_at, ?) WHERE id = ? AND disposed_at IS NULL').bind(now, id)] : []),
   ]);
   return c.json({ messageId }, 201);
 }
@@ -149,7 +149,9 @@ export async function logOffline(c: MC) {
   const covered = await keysCoverRecipients(e, body);
   if (covered === null) return c.json({ error: 'not-configured' }, 503);
   if (!covered) return c.json({ error: 'recipients-stale' }, 400);
-  const stored = await storeReport(e, body, body.channel, c.var.member.id);
+  // The `logged` event (detail = channel) is written in the same batch as the case.
+  const stored = await storeReport(e, body, body.channel, c.var.member.id,
+    [logEvent(e.TIP_DB, body.caseId, c.var.member.id, 'logged', body.channel, new Date().toISOString())]);
   if (!stored) return c.json({ error: 'case-exists' }, 409);
   await inBackground(c, alertNewReport(e, stored.code, stored.receivedAt, body.channel));
   return c.json({ code: stored.code, caseId: body.caseId, uploads: stored.uploads }, 201);
@@ -157,8 +159,10 @@ export async function logOffline(c: MC) {
 
 /** POST /cases/:id/dispose (Ethics): only a closed case past the retention period (Manila calendar date). The first
  *  call records a request; a call by a different member while a request from a still-active Ethics member is under
- *  7 days old disposes: ciphertext, wrapped keys, reporter key, upload tokens and files go; the metadata row
- *  (with disposed_at) and every event stay. R2 objects are deleted after the database batch succeeds. */
+ *  7 days old disposes. Order: R2 objects first (idempotent, so a failure leaves the case intact and a retry completes),
+ *  then one D1 batch whose first statement claims the case only if it is still closed with the closed_at that was
+ *  checked; every later statement runs only if that claim took. Ciphertext, wrapped keys, reporter key, upload tokens
+ *  and file rows go; the metadata row (with disposed_at), blocks, grants and every event stay. */
 export async function dispose(c: MC) {
   const id = await access(c);
   if (id instanceof Response) return id;
@@ -178,18 +182,23 @@ export async function dispose(c: MC) {
     await logEvent(d, id, me, 'dispose_request', null, at).run();
     return c.json({ disposed: false }, 202);
   }
-  const results = await d.batch([
-    d.prepare('DELETE FROM tip_files WHERE case_id = ? RETURNING r2_key').bind(id),
-    d.prepare('DELETE FROM tip_messages WHERE case_id = ?').bind(id),
-    d.prepare('DELETE FROM tip_notes WHERE case_id = ?').bind(id),
-    d.prepare('UPDATE tip_step_asides SET reason_ct = NULL, iv = NULL WHERE case_id = ?').bind(id),
-    d.prepare('DELETE FROM tip_case_keys WHERE case_id = ?').bind(id),
-    d.prepare('DELETE FROM tip_reporter_keys WHERE case_id = ?').bind(id),
-    d.prepare('DELETE FROM tip_upload_tokens WHERE case_id = ?').bind(id),
-    d.prepare('UPDATE tip_cases SET report_ct = NULL, report_iv = NULL, disposed_at = ? WHERE id = ? AND disposed_at IS NULL').bind(at, id),
-    d.prepare("INSERT INTO tip_events (case_id, member_id, kind, at, detail) SELECT ?, ?, 'dispose', ?, NULL WHERE changes() > 0").bind(id, me, at),
-  ]);
-  const r2Keys = (results[0].results as { r2_key: string }[]).map(r => r.r2_key);
+  const files = await d.prepare('SELECT r2_key FROM tip_files WHERE case_id = ?').bind(id).all<{ r2_key: string }>();
+  const r2Keys = files.results.map(f => f.r2_key);
   if (r2Keys.length) await c.env.TIP_FILES!.delete(r2Keys);
+  const claimed = 'EXISTS (SELECT 1 FROM tip_cases WHERE id = ? AND disposed_at = ?)';
+  const results = await d.batch([
+    d.prepare(`UPDATE tip_cases SET report_ct = NULL, report_iv = NULL, disposed_at = ?
+      WHERE id = ? AND status = 'closed' AND closed_at = ? AND disposed_at IS NULL`).bind(at, id, kase.closed_at),
+    d.prepare(`DELETE FROM tip_files WHERE case_id = ? AND ${claimed} RETURNING r2_key`).bind(id, id, at),
+    ...['tip_messages', 'tip_notes', 'tip_case_keys', 'tip_reporter_keys', 'tip_upload_tokens']
+      .map(t => d.prepare(`DELETE FROM ${t} WHERE case_id = ? AND ${claimed}`).bind(id, id, at)),
+    d.prepare(`UPDATE tip_step_asides SET reason_ct = NULL, iv = NULL WHERE case_id = ? AND ${claimed}`).bind(id, id, at),
+    d.prepare(`INSERT INTO tip_events (case_id, member_id, kind, at, detail) SELECT ?, ?, 'dispose', ?, NULL WHERE ${claimed}`)
+      .bind(id, me, at, id, at),
+  ]);
+  if (!results[0].meta.changes) return c.json({ error: 'not-disposable' }, 409);
+  // A file stored between the read above and the batch: its row is gone, so remove its object too.
+  const late = (results[1].results as { r2_key: string }[]).map(r => r.r2_key).filter(k => !r2Keys.includes(k));
+  if (late.length) await c.env.TIP_FILES!.delete(late);
   return c.json({ disposed: true });
 }

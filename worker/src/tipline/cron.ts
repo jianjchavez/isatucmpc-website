@@ -33,7 +33,7 @@ export async function tiplineCron(env: CronEnv, now: Date): Promise<void> {
       const res = await db.prepare(`INSERT INTO tip_events (case_id, member_id, kind, at, detail)
         SELECT ?, NULL, 'reminder', ?, ? WHERE NOT EXISTS (SELECT 1 FROM tip_events WHERE case_id = ? AND kind = 'reminder' AND detail = ?)`)
         .bind(r.id, at, which, r.id, which).run();
-      if (res.meta.changes) await alertReminder(env, r.code, which);
+      if (res.meta.changes) await alertReminder(env, r.id, r.code, which);
     }
   }
   // Guards with no lock in force and no attempt in the last 24 hours carry no information worth keeping.

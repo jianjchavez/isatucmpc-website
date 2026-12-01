@@ -1,9 +1,11 @@
 // Quarterly figures (spec 4.3.7): counts and averages only, for the Board and the General Assembly.
 // No codes, ids, names or content ever leave this handler. Never log a body, a header or the client address here.
 import type { MC } from './auth';
-import { flags, manilaDay, retention, type FlagRow } from './cases';
+import { blockedSql, flags, manilaDay, retention, type FlagRow } from './cases';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const QUARTER_START = /^\d{4}-(01|04|07|10)-01$/;
+const QUARTER_END = /^\d{4}-(03-31|06-30|09-30|12-31)$/;
 
 /** Start of a Manila calendar date as epoch ms, or NaN for an invalid date. */
 function manilaStart(s: string | undefined): number {
@@ -23,17 +25,20 @@ const meanDays = (pairs: [string, string | null][]) => {
   return d.length ? Math.round((d.reduce((s, x) => s + x, 0) / d.length) * 10) / 10 : null;
 };
 
-/** GET /stats?from&to (Manila dates, inclusive): any active member, Ethics or Audit. Cases received in the range. */
+/** GET /stats?from&to (Manila dates, inclusive; Ethics only, route guard). The range must be whole calendar quarters
+ *  (the policy reports quarterly to the Board and yearly to the GA), so small windows cannot single out one case.
+ *  Cases the caller is blocked from are left out. */
 export async function getStats(c: MC) {
   const from = c.req.query('from');
   const to = c.req.query('to');
   const start = manilaStart(from);
   const end = manilaStart(to);
   if (Number.isNaN(start) || Number.isNaN(end) || start > end) return c.json({ error: 'invalid-range' }, 400);
+  if (!QUARTER_START.test(from!) || !QUARTER_END.test(to!)) return c.json({ error: 'range-not-quarter' }, 400);
   const { results } = await c.env.TIP_DB!.prepare(`SELECT channel, category, status, received_at, acknowledged_at, assessed_at,
       opened_investigation_at, reported_to_board_at, feedback_at, closed_at, disposed_at
-    FROM tip_cases WHERE received_at >= ? AND received_at < ?`)
-    .bind(new Date(start).toISOString(), new Date(end + 86_400_000).toISOString())
+    FROM tip_cases c WHERE c.received_at >= ?2 AND c.received_at < ?3 AND NOT ${blockedSql('c.id', '?1')}`)
+    .bind(c.var.member.id, new Date(start).toISOString(), new Date(end + 86_400_000).toISOString())
     .all<FlagRow & { channel: string; category: string | null; status: string }>();
   const now = new Date();
   const years = retention(c);

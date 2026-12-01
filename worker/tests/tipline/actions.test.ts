@@ -3,6 +3,8 @@ import { env } from 'cloudflare:test';
 import worker from '../../src/index';
 import { signMemberSession } from '../../src/tipline/auth';
 import { tiplineCron } from '../../src/tipline/cron';
+import { sha256Hex } from '../../src/tipline/intake';
+import { alertNewReply } from '../../src/tipline/alerts';
 import { __setIterationsForTest, generateKeyPair, newContentKey, seal, wrapContentKey, type Wrapped } from '~/lib/tipline-crypto';
 
 const ORIGIN = 'https://isatucmpc.coop';
@@ -276,6 +278,7 @@ describe('offline entry', () => {
     expect(r).toMatchObject({ channel: 'drop-box', logged_by_member_id: a.id, status: 'received', code: out.code });
     expect(await count('tip_case_keys', body.caseId)).toBe(3);
     expect(await count('tip_reporter_keys', body.caseId)).toBe(0);
+    expect(await events(body.caseId)).toEqual([{ member_id: a.id, kind: 'logged', detail: 'drop-box' }]);
     await flush();
     expect(emails.map(e => e.to)).toEqual([['member-a@example.com']]);
     expect(emails[0].html).toContain(out.code);
@@ -285,32 +288,51 @@ describe('offline entry', () => {
 });
 
 describe('figures', () => {
+  const year = new Date(Date.now() + 8 * 3600_000).getUTCFullYear();
+  const from = `${year - 1}-01-01`;
+  const to = `${year}-12-31`;
+
   it('stats contain no codes or names', async () => {
     const a = await member();
     const au = await member('audit');
     const k1 = await makeCase([a], { received_at: ago(20), acknowledged_at: ago(18), status: 'closed', closed_at: ago(10) });
     const k2 = await makeCase([a], { received_at: ago(10) });
-    await makeCase([a], { received_at: ago(400) });
+    await makeCase([a], { received_at: ago(800) });
     await env.TIP_DB.prepare("UPDATE tip_cases SET channel = 'phone', category = 'harassment' WHERE id = ?").bind(k2.id).run();
-    const today = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
-    const from = new Date(Date.now() + 8 * 3600_000 - 60 * DAY).toISOString().slice(0, 10);
-    for (const m of [a, au]) {
-      const res = await call('GET', `/stats?from=${from}&to=${today}`, m.token);
-      expect(res.status).toBe(200);
-      const text = await res.text();
-      for (const banned of [k1.code, k2.code, k1.id, k2.id, a.name, au.name, a.id, 'WB-']) expect(text).not.toContain(banned);
-      const s = JSON.parse(text);
-      expect(s.total).toBe(2);
-      expect(s.byChannel).toEqual({ online: 1, phone: 1 });
-      expect(s.byCategory).toEqual({ 'fraud-theft': 1, harassment: 1 });
-      expect(s.byStatus).toEqual({ closed: 1, received: 1 });
-      expect(s.meanDaysToAcknowledge).toBe(2);
-      expect(s.meanDaysToClose).toBe(10);
-      expect(s.overdue).toEqual({ acknowledge: 1, assess: 0, investigate: 0, feedback: 0 });
+    const res = await call('GET', `/stats?from=${from}&to=${to}`, a.token);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    const text = await res.text();
+    for (const banned of [k1.code, k2.code, k1.id, k2.id, a.name, au.name, a.id, 'WB-']) expect(text).not.toContain(banned);
+    const st = JSON.parse(text);
+    expect(st.total).toBe(2);
+    expect(st.byChannel).toEqual({ online: 1, phone: 1 });
+    expect(st.byCategory).toEqual({ 'fraud-theft': 1, harassment: 1 });
+    expect(st.byStatus).toEqual({ closed: 1, received: 1 });
+    expect(st.meanDaysToAcknowledge).toBe(2);
+    expect(st.meanDaysToClose).toBe(10);
+    expect(st.overdue).toEqual({ acknowledge: 1, assess: 0, investigate: 0, feedback: 0 });
+    expect((await call('GET', `/stats?from=${from}&to=${to}`, au.token)).status).toBe(403);
+    expect((await call('GET', `/stats?from=${from}&to=${to}`, 'bogus')).status).toBe(401);
+  });
+
+  it('stats take whole quarters only and leave out cases the caller is blocked from', async () => {
+    const [a, b, c] = [await member(), await member(), await member()];
+    const k = await makeCase([a, b, c], { received_at: ago(10) });
+    await makeCase([a, b, c], { received_at: ago(11) });
+    await env.TIP_DB.prepare('INSERT INTO tip_blocks (case_id, member_id, blocked_by_1, blocked_by_2, created_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(k.id, c.id, a.id, b.id, new Date().toISOString()).run();
+    const total = async (m: M) => (await (await call('GET', `/stats?from=${from}&to=${to}`, m.token)).json<{ total: number }>()).total;
+    expect(await total(a)).toBe(2);
+    expect(await total(c)).toBe(1);
+    for (const [f, t] of [[`${year}-01-02`, `${year}-03-31`], [`${year}-01-01`, `${year}-03-30`], [`${year}-02-01`, `${year}-04-30`]]) {
+      const res = await call('GET', `/stats?from=${f}&to=${t}`, a.token);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'range-not-quarter' });
     }
-    expect((await call('GET', '/stats?from=2026-13-01&to=2026-12-01', a.token)).status).toBe(400);
-    expect((await call('GET', `/stats?from=${today}&to=${from}`, a.token)).status).toBe(400);
-    expect((await call('GET', `/stats?from=${from}&to=${today}`, 'bogus')).status).toBe(401);
+    expect((await call('GET', `/stats?from=${year}-10-01&to=${year}-12-31`, a.token)).status).toBe(200);
+    expect((await call('GET', `/stats?from=${year}-13-01&to=${year}-12-31`, a.token)).status).toBe(400);
+    expect((await call('GET', `/stats?from=${year}-10-01&to=${year}-06-30`, a.token)).status).toBe(400);
   });
 });
 
@@ -373,6 +395,94 @@ describe('disposal', () => {
   });
 });
 
+describe('disposal failures', () => {
+  async function requested() {
+    const [a, b] = [await member(), await member()];
+    const k = await makeCase([a, b], { status: 'closed', closed_at: ago(6 * 365) });
+    expect((await call('POST', `/cases/${k.id}/dispose`, a.token, {})).status).toBe(202);
+    return { a, b, k };
+  }
+  const intact = async (caseId: string) => {
+    expect((await row(caseId))!.disposed_at).toBeNull();
+    expect((await row(caseId))!.report_ct).not.toBeNull();
+    for (const t of ['tip_messages', 'tip_notes', 'tip_reporter_keys', 'tip_upload_tokens', 'tip_files']) expect(await count(t, caseId)).toBe(1);
+    expect(await count('tip_case_keys', caseId)).toBe(2);
+    expect(await events(caseId, 'dispose')).toEqual([]);
+  };
+
+  it('an R2 failure leaves the case intact and a retry completes', async () => {
+    const { b, k } = await requested();
+    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map(m => vi.spyOn(console, m).mockImplementation(() => {}));
+    overrides = { TIP_FILES: { get: () => null, delete: async () => { throw new Error('r2 down'); } } };
+    expect((await call('POST', `/cases/${k.id}/dispose`, b.token, {})).status).toBe(500);
+    for (const s of spies) expect(s).not.toHaveBeenCalled();
+    await intact(k.id);
+    overrides = {};
+    expect((await call('POST', `/cases/${k.id}/dispose`, b.token, {})).status).toBe(200);
+    expect((await row(k.id))!.disposed_at).toEqual(expect.any(String));
+    expect(await count('tip_files', k.id)).toBe(0);
+    expect(await env.TIP_FILES.get(k.r2Key)).toBeNull();
+  });
+
+  it('a case reopened between the check and the batch is not disposed', async () => {
+    const { b, k } = await requested();
+    overrides = {
+      TIP_DB: new Proxy(env.TIP_DB, {
+        get(t, p) {
+          if (p === 'batch') {
+            return async (stmts: D1PreparedStatement[]) => {
+              await t.prepare("UPDATE tip_cases SET status = 'investigation', closed_at = NULL WHERE id = ?").bind(k.id).run();
+              return t.batch(stmts);
+            };
+          }
+          const v = Reflect.get(t, p);
+          return typeof v === 'function' ? v.bind(t) : v;
+        },
+      }),
+    };
+    const res = await call('POST', `/cases/${k.id}/dispose`, b.token, {});
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'not-disposable' });
+    await intact(k.id);
+  });
+
+  it('a file upload that lands after disposal is refused and its object removed', async () => {
+    const a = await member();
+    const k = await makeCase([a], { status: 'closed', closed_at: ago(6 * 365) });
+    const token = 'tok-' + crypto.randomUUID().replace(/-/g, '');
+    await env.TIP_DB.prepare('INSERT INTO tip_upload_tokens (token_hash, case_id, message_id, slot, expires_at) VALUES (?, ?, NULL, 2, ?)')
+      .bind(await sha256Hex(token), k.id, new Date(Date.now() + 60_000).toISOString()).run();
+    const before = (await env.TIP_FILES.list()).objects.length;
+    overrides = {
+      PUBLIC_RL: { limit: async () => ({ success: true }) },
+      // Disposal completes after the token check and the R2 put, just before the file row is written.
+      TIP_DB: new Proxy(env.TIP_DB, {
+        get(t, p) {
+          if (p === 'prepare') {
+            return (sql: string) => {
+              if (!/INSERT INTO tip_files/.test(sql)) return t.prepare(sql);
+              return { bind: (...args: unknown[]) => ({ run: async () => {
+                await t.prepare('UPDATE tip_cases SET disposed_at = ? WHERE id = ?').bind(new Date().toISOString(), k.id).run();
+                return t.prepare(sql).bind(...args).run();
+              } }) };
+            };
+          }
+          const v = Reflect.get(t, p);
+          return typeof v === 'function' ? v.bind(t) : v;
+        },
+      }),
+    };
+    const res = await worker.fetch(new Request(`${API}/reports/${k.id}/files/2`, {
+      method: 'PUT',
+      headers: { origin: ORIGIN, 'x-upload-token': token, 'x-iv': 'AAAAAAAAAAAAAAAA', 'content-type': 'application/octet-stream' },
+      body: enc('late sealed bytes'),
+    }), bindings(), ctx);
+    expect(res.status).not.toBe(200);
+    expect(await count('tip_files', k.id)).toBe(1);
+    expect((await env.TIP_FILES.list()).objects.length).toBe(before);
+  });
+});
+
 describe('reminders', () => {
   const cronEnv = () => ({ ...bindings(), TIP_DB: env.TIP_DB, TIP_FILES: env.TIP_FILES }) as Parameters<typeof tiplineCron>[0];
   const reminders = () => env.TIP_DB.prepare("SELECT case_id, member_id, detail FROM tip_events WHERE kind = 'reminder' ORDER BY id")
@@ -395,6 +505,11 @@ describe('reminders', () => {
     await worker.scheduled({ scheduledTime: Date.now(), cron: '0 0 * * *', noRetry() {} } as ScheduledController, bindings() as never, ctx);
     expect(emails).toEqual([]);
     expect(await reminders()).toEqual([]);
+    // On but unbound: also nothing.
+    overrides = { TIP_DB: undefined };
+    await worker.scheduled({ scheduledTime: Date.now(), cron: '0 0 * * *', noRetry() {} } as ScheduledController, bindings() as never, ctx);
+    expect(emails).toEqual([]);
+    expect(await reminders()).toEqual([]);
 
     overrides = {};
     await worker.scheduled({ scheduledTime: Date.now(), cron: '0 0 * * *', noRetry() {} } as ScheduledController, bindings() as never, ctx);
@@ -413,6 +528,23 @@ describe('reminders', () => {
     await tiplineCron(cronEnv(), new Date());
     expect(emails).toHaveLength(4);
     expect(await reminders()).toHaveLength(4);
+  });
+
+  it('reminders and reply alerts skip members blocked from the case', async () => {
+    const a = await member('ethics', 'a@example.com');
+    const b = await member('ethics', 'b@example.com');
+    const c = await member('ethics', 'c@example.com');
+    const k = await makeCase([a, b, c], { received_at: ago(5) });
+    const other = await makeCase([a, b, c], { received_at: ago(5) });
+    await env.TIP_DB.prepare('INSERT INTO tip_blocks (case_id, member_id, blocked_by_1, blocked_by_2, created_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(k.id, c.id, a.id, b.id, new Date().toISOString()).run();
+    await tiplineCron(cronEnv(), new Date());
+    const to = (code: string) => emails.filter(e => e.html.includes(code)).map(e => e.to[0]).sort();
+    expect(to(k.code)).toEqual(['a@example.com', 'b@example.com']);
+    expect(to(other.code)).toEqual(['a@example.com', 'b@example.com', 'c@example.com']);
+    emails.length = 0;
+    await alertNewReply(cronEnv(), k.id, k.code);
+    expect(emails.map(e => e.to[0]).sort()).toEqual(['a@example.com', 'b@example.com']);
   });
 
   it('cron prunes idle unlocked follow-up guards only', async () => {

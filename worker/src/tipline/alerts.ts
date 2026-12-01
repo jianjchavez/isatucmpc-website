@@ -1,12 +1,15 @@
 // No-content alerts (spec section 9): members learn only the code, the date and the channel.
 import { resend, escapeHtml } from '../resend';
 import { manilaDate } from './codes';
+import { blockedSql } from './cases';
 
 const FROM = 'ISATUCMPC <noreply@isatucmpc.coop>';
 
-const alertAddresses = (db: D1Database) => db.prepare(
-  "SELECT alert_email FROM tip_members WHERE role = 'ethics' AND status = 'active' AND alert_email IS NOT NULL AND alert_email <> ''",
-).all<{ alert_email: string }>().then(r => r.results);
+/** Active Ethics alert addresses; with a case id, members effectively blocked from that case are left out. */
+const alertAddresses = (db: D1Database, caseId?: string) => db.prepare(
+  `SELECT m.alert_email FROM tip_members m WHERE m.role = 'ethics' AND m.status = 'active' AND m.alert_email IS NOT NULL AND m.alert_email <> ''
+    ${caseId ? `AND NOT ${blockedSql('?1', 'm.id')}` : ''}`,
+).bind(...(caseId ? [caseId] : [])).all<{ alert_email: string }>().then(r => r.results);
 
 /** One message per active Ethics member with an alert address (separate sends keep addresses private). */
 export async function alertNewReport(
@@ -20,8 +23,8 @@ export async function alertNewReport(
 }
 
 /** A reporter replied: members learn only that the code has a new message. */
-export async function alertNewReply(env: { TIP_DB: D1Database; RESEND_API_KEY: string }, code: string): Promise<void> {
-  const results = await alertAddresses(env.TIP_DB);
+export async function alertNewReply(env: { TIP_DB: D1Database; RESEND_API_KEY: string }, caseId: string, code: string): Promise<void> {
+  const results = await alertAddresses(env.TIP_DB, caseId);
   const text = `There is a new message on ${code}. Open the Ethics viewer.`;
   await Promise.all(results.map(r => resend(env, {
     from: FROM, to: [r.alert_email], subject: `New message on ${code}`, html: `<p>${escapeHtml(text)}</p>`,
@@ -66,8 +69,10 @@ const DEADLINE: Record<Reminder, string> = {
 };
 
 /** Deadline reminder to active Ethics members: the code and which deadline, nothing else. */
-export async function alertReminder(env: { TIP_DB: D1Database; RESEND_API_KEY: string }, code: string, which: Reminder): Promise<void> {
-  const results = await alertAddresses(env.TIP_DB);
+export async function alertReminder(
+  env: { TIP_DB: D1Database; RESEND_API_KEY: string }, caseId: string, code: string, which: Reminder,
+): Promise<void> {
+  const results = await alertAddresses(env.TIP_DB, caseId);
   const text = `Reminder: ${code} is approaching ${DEADLINE[which]}. Open the Ethics viewer.`;
   await Promise.all(results.map(r => resend(env, {
     from: FROM, to: [r.alert_email], subject: `Deadline reminder for ${code}`, html: `<p>${escapeHtml(text)}</p>`,
