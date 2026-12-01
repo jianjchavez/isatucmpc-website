@@ -59,20 +59,22 @@ npx wrangler secret put TIPLINE_RECIPIENT_ALERT_TO  # the Board Chair's email ad
 
 ## 5. Vault key ceremony (Ethics Committee Chair + Board Secretary, at the coop)
 
-You need an offline laptop with Node 20 or later and a copy of `worker/scripts/tipline-vault-key.mjs`.
+You need an offline laptop with Node 20 or later and a copy of this repository at the merged commit (USB stick). The
+script reads the word list from `src/data/tipline-words.ts` and refuses to run if it is not the official BIP-39 list.
 
-**Offline laptop — Terminal (in the folder holding the script)**
+**Offline laptop — Terminal (in the copied `Website/worker` folder)**
 
 ```bash
-node tipline-vault-key.mjs
+node scripts/tipline-vault-key.mjs
 ```
 
-1. Print the private key line on paper. Seal it in an envelope; the Chair and the Board Secretary sign across the flap. Vault it.
+1. Write the 24 numbered words on paper, in order, and check them twice against the screen. Seal the paper in an
+   envelope; the Chair and the Board Secretary sign across the flap. Vault it. The words are the vault private key.
 2. Clear the terminal. The script writes nothing to disk.
 3. Add the public key to `worker/wrangler.toml` under `[vars]`: `TIPLINE_VAULT_PUB = "<public key>"`. Commit the `wrangler.toml` change on a branch, open a PR and merge it.
 4. Write down the vault fingerprint for the posted list (step 9).
 
-## 6. Deploy the Worker (still off) and create the Chair's invite
+## 6. Deploy the Worker (still off) and create the two bootstrap invites
 
 The bootstrap needs the `TIP_DB` binding (step 2) and the tables (step 3).
 
@@ -81,10 +83,15 @@ The bootstrap needs the `TIP_DB` binding (step 2) and the tables (step 3).
 ```bash
 npx wrangler deploy
 node scripts/tipline-bootstrap.mjs <chair-username>
+node scripts/tipline-bootstrap.mjs <second-member-username> --member
 ```
 
-The script prints a `wrangler d1 execute ... --remote` command. Run it as printed, in the same terminal and folder.
-Print the invite URL on paper and hand it to the Chair in person. It works once and expires in 7 days.
+Each script run prints a `wrangler d1 execute ... --remote` command. Run each as printed, in the same terminal and folder.
+Print both invite URLs on paper and hand them over in person (Chair; second Ethics member). Each works once and expires in 7 days.
+
+Why two: the member who issues an invite can never activate the key it produces (two-person rule). These two
+bootstrap invites have no issuer, so the Chair can activate the second member; from then on the two of them
+activate each other's invitees.
 
 ## 7. Worker on, committee pages live
 
@@ -103,8 +110,19 @@ The Worker refuses every report (`503 no-recipients`) until at least one Ethics 
 ## 8. Enrol the committee
 
 1. The Chair opens the invite at `/ethics/enroll/#...` and enrols. The first Chair key is active at once. Then the Chair signs in at `/ethics/`.
-2. The Chair invites each Ethics and Audit Committee member (Key holders → Invite) and hands each link over in person.
-3. Each member enrols and reads the fingerprint aloud. The Chair (or another active Ethics member) ticks the confirmation and activates the key.
+2. The second member enrols with the second bootstrap invite and reads the fingerprint aloud; the Chair confirms it and activates the key.
+3. The Chair invites each remaining Ethics and Audit Committee member (Key holders → Invite) and hands each link over in person.
+4. Each member enrols and reads the fingerprint aloud. An active Ethics member **other than the one who issued that invite**
+   ticks the confirmation and activates the key (the Worker refuses the issuer: `issuer-cannot-activate`).
+
+## 8a. Logging check (before the public form opens)
+
+The Worker never logs a body, header or IP, but Cloudflare can keep request logs of its own. **Cloudflare dashboard
+(browser):** Workers & Pages → `isatucmpc-forms` → Settings → Observability: Workers Logs must be **off** (or, if the
+owner needs it for the other routes, head-sampled with invocation logs off — Workers Logs cannot exclude a path, so off
+is the safe answer). Then Analytics & Logs → Logpush: no job may push Workers Trace Events for `isatucmpc-forms`, or
+the job must filter out `/api/tipline/*`. `worker/wrangler.toml` has no `[observability]` block; keep it that way.
+Record the date of the check in the register.
 
 ## 9. Post the fingerprints
 
@@ -135,6 +153,73 @@ curl -s https://isatucmpc-forms.jianjchavez.workers.dev/api/tipline/recipients
 3. In the viewer: open the case and both attachments. If the PDF does not show inline, record that and use the logged save instead. Then acknowledge, reply, add a note, print the closing report (check the watermark on every page) and set the status to "closed".
 4. Disposal needs two members and is allowed only five years after closing, so the test case cannot be disposed now. Leave it closed and record it in the register as a test report.
 5. The test case counts in that quarter's figures. The Ethics Committee footnotes it in the quarterly report to the Board.
+
+## Term change (one-year terms)
+
+Order matters: a case must never be left without an active, unblocked Ethics key that can open it.
+
+1. New members enrol (invites from a remaining member) and are activated **first**, by an active Ethics member who is
+   **not blocked from any case** (activation re-seals every case key to the new key; a member blocked from a case
+   cannot re-seal it, and is told `incomplete-rekey`). The activator must not be the one who issued that invite.
+2. Only then are outgoing members deactivated (Key holders → Deactivate). The Worker refuses a deactivation that would
+   leave a case with no active, unblocked Ethics key holder (`would-orphan-case`) or no active Ethics key at all
+   (`last-key-holder`). Deactivating a key also revokes that member's live Audit grants.
+3. If every remaining key holder lost their passphrase, use the vault recovery below.
+
+## Vault recovery (Board resolution only)
+
+For lost keys or a whole committee replaced. The vault private key is the 24 words in the envelope.
+
+1. **Board resolution** authorizing the opening of the envelope, naming the Ethics member whose key receives the cases.
+2. That member enrols with a fresh invite (their own username) so their key exists, pending or active, and reads the
+   fingerprint aloud to the Chair and the Board Secretary.
+3. **Mac Terminal (in ~/Code/CoopSuite/Website/worker, on an up-to-date main)** — export the vault rows and the member's
+   public key (ciphertext and public data only):
+
+   ```bash
+   npx wrangler d1 execute isatucmpc-tipline --remote --json --command "SELECT case_id, wrapped_ck, eph_pub, recipient_fingerprint FROM tip_case_keys WHERE recipient_kind = 'vault'" > vault-rows.json
+   npx wrangler d1 execute isatucmpc-tipline --remote --json --command "SELECT id, pub_key, fingerprint, status FROM tip_members WHERE lower(username) = '<username>' AND status <> 'inactive'"
+   ```
+
+   Copy `vault-rows.json` to a USB stick. Check the printed fingerprint against the one read aloud.
+4. Open the envelope before the Chair and the Board Secretary.
+5. **Offline laptop — Terminal (in the copied `Website/worker` folder)**: type the 24 words at the hidden prompt.
+   Add `--activate` only if the member's key is pending and no member with a working key can activate it.
+
+   ```bash
+   TIPLINE_VAULT_PUB=<public key from wrangler.toml> node scripts/tipline-vault-recover.mjs /Volumes/<usb>/vault-rows.json <pub_key> "<fingerprint>" > /Volumes/<usb>/recover.sql
+   ```
+
+   The script checks the checksum and that the words match `TIPLINE_VAULT_PUB`, then prints one guarded `INSERT` per case
+   (skipped for disposed cases and cases the member is blocked from). `recover.sql` holds only keys sealed to the
+   member. Clear the terminal; the script writes nothing else.
+6. **Mac Terminal (in ~/Code/CoopSuite/Website/worker)** — apply it, then delete both files from the Mac and the USB stick:
+
+   ```bash
+   npx wrangler d1 execute isatucmpc-tipline --remote --file /Volumes/<usb>/recover.sql
+   ```
+
+7. The member signs in at `/ethics/` and opens each case. Then activate the other new members (term change above) and
+   deactivate the lost keys.
+8. **Re-seal the envelope** (new signatures across the flap) or, better, **rotate the vault key**: a new ceremony (step 5
+   above), the new `TIPLINE_VAULT_PUB` through a PR, `npx wrangler deploy`, post the new vault fingerprint. Cases
+   received before the rotation stay sealed to the old vault key, so keep the old envelope (re-sealed) until those cases
+   are disposed, and record in the register which vault fingerprint each period used.
+
+## Notes for the Ethics Committee and the owner
+
+- **Email provider logs.** When the committee ticks "notify" on an acknowledgment, Resend delivers one no-content email to
+  the reporter's address and keeps a delivery log of that address for its retention period. The public privacy paragraph
+  on `/ethics-tipline/` says so; the policy's privacy section should say the same.
+- **Backups after disposal.** D1 Time Travel keeps earlier states of the database (including disposed ciphertext, still
+  sealed) for its retention window (30 days on the paid plan, 7 on the free plan). Disposal is complete once that window
+  has passed; the register should note the date.
+- **Follow-up lockout.** Ten wrong tries lock a reference code for one hour. Codes are sequential (`WB-2026-001`, …), so
+  anyone can lock a reporter out of the follow-up page for an hour without knowing the phrase. Nothing is revealed; if a
+  reporter says they are locked out, they can wait an hour or use another channel.
+- **Cron triggers.** The Worker now has two cron triggers (`0 18 * * *` PMES, `0 0 * * *` tip line). Before the deploy in
+  step 6, check the account's cron-trigger limit for its plan (Cloudflare Workers limits page) against the triggers
+  already used by all Workers on the account; a deploy over the limit fails.
 
 ## Turning it off
 

@@ -1,6 +1,6 @@
 # Ethics Tip Line — Design
 
-Date: 2026-12-01 · Status: DRAFT for owner review · Repo: `isatucmpc-website` · Branch (when built): `feat/tipline`
+Date: 2026-12-01 · Status: built (feat/tipline) — sections 4.2, 4.4, 4.5, 7, 8.1 and 12 match the code · Repo: `isatucmpc-website` · Branch: `feat/tipline`
 
 ## 1. Intent
 
@@ -53,7 +53,7 @@ Anti-goals: report content in any email, log line, analytics event or plaintext 
 
 ### 4.2 Reporter follow-up
 1. `/ethics-tipline/follow-up/`: enters code + phrase.
-2. Sees status (Received, Under assessment, Under investigation, Closed), dates, and messages from the committee; can reply and add files. Replies are sealed the same way.
+2. Sees status (`received` Received, `assessment` Under assessment, `investigation` Under investigation, `reported` Reported to the Board, `closed` Closed), dates, and messages from the committee; can reply (up to 30 replies per case) and attach files to a reply (10 MB per reply, 50 MB per case). Replies are sealed the same way. Ten wrong tries lock a code for one hour (known and unknown codes alike).
 
 ### 4.3 Committee member
 1. **Enrolment (once per term):** opens an invite link issued by the Ethics Committee Chair (or, for the first Chair, by the bootstrap in 4.5). Sets a sign-in password and, separately, a key passphrase (minimum 5 random words; the page generates a suggestion). The browser creates the member's key pair; the private key is wrapped with the passphrase and stored on the server; the passphrase never leaves the browser. The member's fingerprint is shown and must be read aloud and confirmed by another member before the key becomes active (4.4).
@@ -65,12 +65,15 @@ Anti-goals: report content in any email, log line, analytics event or plaintext 
 7. **Quarterly figures:** counts by category, channel and status; average days to acknowledge and to close; overdue cases. Printable for the Board and the General Assembly (no names, no content).
 
 ### 4.4 Activating a key holder
-A new key becomes active only when **another active member** confirms its fingerprint in the viewer. On activation, the confirming member's browser re-seals the content keys of all open and closed cases to the new key (the server cannot do this). Activation and re-sealing are logged and emailed to all key holders and the Board Chair.
+A new key becomes active only when **another active Ethics member** confirms its fingerprint in the viewer. That member may not be the key's own holder (same username), and may not be the member who issued the key's invite (`tip_invites.issued_by` → `tip_members.invited_by`; refused `403 issuer-cannot-activate`), so no single member can add a key alone. On activation, the confirming member's browser re-seals the content key of every case that is not disposed to the new key, except cases the new key (or the key it replaces) is blocked from; the server refuses an incomplete set (the server cannot re-seal). A re-enrolment key retires the key it replaces in the same step (blocks carry over; that key's content keys and live Audit grants go). Activation and re-sealing are logged and emailed to all key holders and the Board Chair.
+
+Deactivation refuses to leave no active Ethics key (`409 last-key-holder`) or any case that is not disposed without an active Ethics member who holds its key and is not blocked from it (`409 would-orphan-case`). Deactivating a key revokes its live Audit grants.
 
 ### 4.5 Bootstrap and the vault key
-- **Vault key:** generated offline on a laptop by the Ethics Committee Chair with a small script (`worker/scripts/tipline-vault-key.mjs`); the private key is printed as a QR code and 24 words, sealed in an envelope signed across the flap by the Chair and the Board Secretary, kept in the coop vault, opened only on a Board resolution (lost keys, or a whole committee replaced). Every report is sealed to the vault key as well.
-- **First Chair:** the deploy creates one invite for the Ethics Committee Chair (printed on paper, handed over in person). The Chair's key is activated by the vault-key ceremony (the Chair scans the vault QR once in the viewer to confirm, then the envelope is resealed). After that, members activate each other (4.4).
-- **Term change (1-year terms):** outgoing members are deactivated by the Chair (or by the Board Chair if the Chair is outgoing, via the vault key); new members enroll and are activated by a remaining member or by the vault ceremony.
+- **Vault key:** generated offline on a laptop by the Ethics Committee Chair with `worker/scripts/tipline-vault-key.mjs`; the private key is written down as **24 BIP-39 words** (the 32-byte P-256 private scalar plus the standard 8-bit SHA-256 checksum), sealed in an envelope signed across the flap by the Chair and the Board Secretary, kept in the coop vault, opened only on a Board resolution (lost keys, or a whole committee replaced). Every report is sealed to the vault key as well; the vault alone never receives a report (`503 no-recipients` until an Ethics key is active).
+- **Bootstrap invites:** the operator prints two invites with `worker/scripts/tipline-bootstrap.mjs` (hash stored in D1, `issued_by` NULL, handed over on paper): the Chair's, which activates on enrolment only while no Ethics key is active, and the second Ethics member's (`--member`), which the Chair activates. After that, members activate each other's invitees (4.4).
+- **Vault recovery:** `worker/scripts/tipline-vault-recover.mjs` (offline, Node, no dependencies, writes nothing) reads the 24 words at a hidden prompt, rebuilds the key from them and `TIPLINE_VAULT_PUB`, unwraps the exported vault rows of `tip_case_keys` and re-seals each case key to a named member key, printing guarded `INSERT` SQL (optionally also activating that pending key). Then the envelope is re-sealed or the vault key rotated (runbook `worker/README-tipline.md`).
+- **Term change (1-year terms):** new members enroll and are activated first, by a member who is not blocked from any case; then outgoing members are deactivated (4.4 guards). If no working key remains, the vault recovery.
 
 ### 4.6 Audit Committee access (per case)
 Audit Committee members enroll like Ethics members (role `audit`) but are **not** recipients of new reports. An Ethics member grants an Audit member access to one case ("Work this case with the Audit Committee"); the Ethics member's browser re-seals that case's content key to the Audit member's key. The grant, every opening and every print by the Audit member are logged like any other. An Ethics member can revoke the grant (server stops serving the case; the Audit member is told that any printouts must be returned). Audit keys are activated by an Ethics member (4.4), never by another Audit member.
@@ -96,37 +99,36 @@ Footer and `/contact/` get a link. `docs/ARCHITECTURE.md` updated in the same PR
 - **Member private keys:** wrapped with PBKDF2 (600,000 iterations) from the key passphrase; stored server-side so members can use any device.
 - **Six-word phrase:** drawn from a 2,048-word list in the browser (`crypto.getRandomValues`), about 66 bits.
 
-## 7. Worker API (`worker/src/tipline/`, Hono, same Worker; all routes 404 unless `TIPLINE_ENABLED = "on"`)
+## 7. Worker API (`worker/src/tipline/routes.ts`, Hono, same Worker; all routes 404 unless `TIPLINE_ENABLED = "on"` and both bindings exist)
 
-Public
-- `GET /api/tipline/recipients` → active public keys, fingerprints, roles.
-- `POST /api/tipline/reports` → Turnstile token + ciphertext bundle + plaintext metadata (category, relationship, has-attachments) → `{ code }`. Attachments go to R2 by a follow-up `PUT /api/tipline/reports/:code/files/:n` with a one-time upload token.
-- `POST /api/tipline/follow-up` → code + phrase proof → wrapped reporter key + status + sealed thread.
-- `POST /api/tipline/follow-up/messages` → sealed reply (and files).
+Public (rate-limited by IP through `PUBLIC_RL`, the IP never stored)
+- `GET /api/tipline/recipients` → `{ fingerprint, pub, role, kind: member | vault }` per active Ethics key plus the vault.
+- `POST /api/tipline/reports` → Turnstile token, client-chosen case id (UUID v4), category, relationship, sealed report, wrapped keys (exactly the active Ethics keys + vault + reporter key, re-checked inside the write batch: else `400 recipients-stale`), reporter key, `filesExpected` → `201 { code, caseId, uploads }`. `503 no-recipients` while no Ethics key is active.
+- `PUT /api/tipline/reports/:caseId/files/:slot` → raw ciphertext body, `x-upload-token` (one-time, 30 minutes) and `x-iv`.
+- `POST /api/tipline/follow-up/salts` (code → auth and wrap salts; stable fake salts for unknown codes), `POST /api/tipline/follow-up` (code + phrase-derived token → status, wrapped reporter key, sealed thread), `POST /api/tipline/follow-up/messages` (sealed reply + `filesExpected`).
 
-Committee (signed bearer token, same pattern as `worker/src/pmes/auth.ts`)
-- `POST /api/tipline/auth/login`, `POST /api/tipline/auth/enroll`, `POST /api/tipline/keys/:id/activate` (with re-sealed CK bundle).
-- `GET /api/tipline/cases` → metadata only.
-- `GET /api/tipline/cases/:id` → ciphertext + this member's wrapped CK. **Writes an `open` event before responding.** Refuses if the member is blocked from the case.
-- `GET /api/tipline/cases/:id/files/:n` → ciphertext stream from R2. **Writes a `file_open` event.**
-- `POST /api/tipline/cases/:id/print` → writes a `print` event, returns a print token embedded in the watermark.
-- `POST /api/tipline/cases/:id/{status,messages,notes,step-aside,block}`. `block` takes effect only when the two other active Ethics members have both recorded it.
-- `POST /api/tipline/cases/:id/grants` / `DELETE .../grants/:memberId` → per-case Audit Committee access (4.6), body carries the re-sealed CK.
-- `GET /api/tipline/stats?from&to`.
+Committee (signed bearer token, 8 hours; status re-read on every request)
+- `POST /auth/enroll` (invite token bound to a username), `POST /auth/login`, `POST /invites`, `GET /members`, `POST /members/:id/activate` (re-sealed CK bundle), `POST /members/:id/deactivate`.
+- `GET /cases` → metadata only, flags, open and print counts.
+- `GET /cases/:id` → ciphertext + this member's wrapped CK, block votes, live grants of active members, opening log. **Writes an `open` event before reading anything.** `?purpose=after-action|activation` is honored only when the server confirms it (then not counted). Refuses blocked or ungranted members (403); disposed or unknown (404).
+- `GET /cases/:id/files/:fileId` → ciphertext from R2. **Writes a `file_open` event first.**
+- `POST /cases/:id/print` → `print` event (token stored hashed), returns the print token for the watermark.
+- `POST /cases/offline`; `POST /cases/:id/{status,acknowledge,messages,notes,step-aside,block,dispose}`; `POST /cases/:id/grants`, `DELETE /cases/:id/grants/:memberId`. `block` takes effect when two other active Ethics members have recorded it; `dispose` needs two Ethics members within 7 days.
+- `GET /stats?from&to` → whole Manila quarters, Ethics only, leaves out cases the caller is blocked from.
 
-Logging rules: no `console.log` of bodies or headers in tipline routes; Workers Logs / Logpush must exclude `/api/tipline/*` (or log only status codes). Rate limits use the existing `ratelimits` bindings (in memory, not stored). Turnstile verification omits `remoteip`.
+Logging rules: no `console.*` of bodies, headers or IPs in tipline code; the onError handler answers 500 without logging; Workers Logs / Logpush must be off or exclude `/api/tipline/*` (runbook step 8a). Turnstile verification omits `remoteip`.
 
 ## 8. Data
 
-### 8.1 D1 (new database `isatucmpc-tipline`, binding `TIP_DB`, separate from PMES so access and backups are separate)
-- `tip_cases(id, code UNIQUE, received_at, channel, category, relationship, status, acknowledged_at, assessed_at, opened_investigation_at, reported_to_board_at, feedback_at, closed_at, disposed_at, logged_by_member_id NULL, report_ct BLOB, report_iv)`
-- `tip_case_keys(case_id, recipient_fingerprint, wrapped_ck, eph_pub)` — one row per recipient.
-- `tip_reporter_keys(case_id, wrapped_priv, salt, verifier, verifier_salt, failed_attempts, locked_until)`
-- `tip_messages(id, case_id, author ENUM(reporter, member), member_id NULL, created_at, body_ct, iv)`; `tip_notes` the same, members only.
-- `tip_files(id, case_id, message_id NULL, r2_key, size, iv, created_at)`
-- `tip_members(id, username, role ENUM(ethics, audit), password_hash, password_salt, pub_key, fingerprint, wrapped_priv, priv_salt, status ENUM(invited, pending, active, inactive), activated_by, activated_at, deactivated_at)`
-- `tip_blocks(case_id, member_id, blocked_by_1, blocked_by_2, created_at)` (effective only when both set); `tip_grants(case_id, member_id, granted_by, granted_at, revoked_by, revoked_at)`; `tip_step_asides(case_id, member_id, reason_ct, iv, created_at)`
-- `tip_events(id, case_id, member_id, kind ENUM(open, file_open, print, status, message, note, block, step_aside, activate, deactivate, dispose), at, detail)` — append-only; no UPDATE or DELETE route; a trigger rejects updates and deletes.
+### 8.1 D1 (database `isatucmpc-tipline`, binding `TIP_DB`, separate from PMES; schema `worker/migrations-tipline/0001_tipline.sql`)
+- `tip_cases(id, code UNIQUE, received_at, channel, category, relationship, status ∈ received|assessment|investigation|reported|closed, acknowledged_at, assessed_at, opened_investigation_at, reported_to_board_at, feedback_at, closed_at, disposed_at, logged_by_member_id, report_ct, report_iv, files_expected)`; files received is derived from `tip_files`.
+- `tip_case_keys(case_id, recipient_fingerprint, recipient_kind ∈ member|vault|reporter, wrapped_ck, eph_pub)`, PK (case_id, recipient_fingerprint).
+- `tip_reporter_keys(case_id, wrapped_priv, wrap_salt, auth_salt, auth_hash)`; `tip_followup_guards(key_hash, failed_attempts, locked_until, updated_at)` keyed by HMAC of the code, for known and unknown codes.
+- `tip_messages(id, case_id, author ∈ reporter|member, member_id, created_at, body_ct, iv)`; `tip_notes` the same, members only; `tip_files(id, case_id, message_id, r2_key UNIQUE, size, iv, created_at)`; `tip_upload_tokens(token_hash, case_id, message_id, slot, expires_at, used_at)`.
+- `tip_members(id, username, display_name, display_role, alert_email, role ∈ ethics|audit, password_hash, password_salt, pub_key, fingerprint UNIQUE, wrapped_priv, priv_salt, status ∈ invited|pending|active|inactive, activated_by, activated_at, deactivated_at, replaces_member_id, invited_by)`; one active and one pending row per username.
+- `tip_invites(id, token_hash, role, display_role, username, replaces_member_id, activate_on_enroll, issued_by, expires_at, used_at)`; `issued_by` NULL only for bootstrap invites.
+- `tip_blocks(case_id, member_id, blocked_by_1, blocked_by_2, created_at)` (effective when two distinct blockers, neither the target); `tip_grants(case_id, member_id, granted_by, granted_at, revoked_by, revoked_at)`; `tip_step_asides(case_id, member_id, reason_ct, iv, created_at)`; `tip_counters(year, last_no)`.
+- `tip_events(id, case_id, member_id, kind, at, detail)` — append-only (triggers reject UPDATE and DELETE); kind validated in code: open, file_open, print, status, acknowledge, message, note, block, step_aside, grant, revoke, invite, enroll, activate, deactivate, dispose_request, dispose, reminder, logged.
 
 ### 8.2 R2 (new bucket `isatucmpc-tipline-files`, binding `TIP_FILES`)
 Ciphertext only, object key = random id (not the case code). Lifecycle: none; deletion only through disposal (8.5).
@@ -156,13 +158,14 @@ Cases closed more than `TIPLINE_RETENTION_YEARS` (default 5) years ago (policy S
 - Browser: submit on a phone-size viewport; EXIF removed from a geotagged JPEG; follow-up round trip; member enrolment + activation; print watermark present; CSP has no third-party analytics on `/ethics-tipline/` and `/ethics/`.
 - Fixture only: no real reports, no real names in tests or seeds.
 
-## 12. Rollout
-1. Build and merge with `TIPLINE_ENABLED = "off"` (pages show "Coming soon" with the other channels; API 404).
+## 12. Rollout (runbook `worker/README-tipline.md`)
+1. Merge with everything off: `TIPLINE_ENABLED = "off"` (API 404), `TIPLINE_COMMITTEE_LIVE` and `TIPLINE_LIVE` false (pages show the other channels and "coming soon").
 2. Ethics Committee reviews the policy and this design; Board approves the policy.
-3. Vault-key ceremony and Chair enrolment at the coop; other members enroll and are activated.
-4. Test report end to end by the committee on production, then disposed.
-5. Switch on; post the fingerprints and the link at the Coop Building and ventures; announce at the next PMES and in staff briefing.
-6. Policy updates: Sec. 6 (online form = this tool, fingerprints notice), Sec. 10 (sealing, opening log, print-only), Annex B (register kept in the viewer).
+3. D1 + R2 + bindings + migrations + secrets; vault-key ceremony; deploy; the two bootstrap invites.
+4. Switch 1: `TIPLINE_ENABLED = "on"` and `TIPLINE_COMMITTEE_LIVE = true`. The Chair and the second member enroll; the rest are invited and activated (two-person rule). Logging check (Workers Logs / Logpush).
+5. Post the fingerprints; switch 2: `TIPLINE_LIVE = true` (public form and follow-up).
+6. Test report end to end by the committee on production. Disposal is allowed only after the retention period, so the TEST case stays closed in the register and the Ethics Committee footnotes it in that quarter's figures.
+7. Announce at the Coop Building, ventures, next PMES and staff briefing. Policy updates: Sec. 6 (online form = this tool, fingerprints notice), Sec. 10 (sealing, opening log, print-only, email-provider delivery logs), Annex B (register kept in the viewer).
 
 ## 13. Effort and route
 About 1.5–2 days of build: Worker routes and tables (0.5), sealing module and tests (0.5), report and follow-up pages (0.25), committee viewer and print (0.5), docs, CSP and ops (0.25). Security-sensitive, so `/auto` with an independent review before merge, not `/tiered`.
