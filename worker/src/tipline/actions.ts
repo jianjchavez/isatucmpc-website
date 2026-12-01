@@ -159,10 +159,13 @@ export async function logOffline(c: MC) {
 
 /** POST /cases/:id/dispose (Ethics): only a closed case past the retention period (Manila calendar date). The first
  *  call records a request; a call by a different member while a request from a still-active Ethics member is under
- *  7 days old disposes. Order: R2 objects first (idempotent, so a failure leaves the case intact and a retry completes),
- *  then one D1 batch whose first statement claims the case only if it is still closed with the closed_at that was
- *  checked; every later statement runs only if that claim took. Ciphertext, wrapped keys, reporter key, upload tokens
- *  and file rows go; the metadata row (with disposed_at), blocks, grants and every event stay. */
+ *  7 days old disposes, in two steps:
+ *  1. One D1 batch: the first statement claims the case only if it is still closed with the closed_at that was checked
+ *     (a racing reopen either wins, and nothing is deleted, or loses, because a disposed case cannot be reopened); every
+ *     later statement runs only if that claim took. Ciphertext, wrapped keys, the reporter key and upload tokens go.
+ *  2. The R2 objects and then their tip_files rows. A failure here still answers 200 (the case is disposed and every
+ *     content key is gone); the daily cron finishes the job (sweepDisposedFiles).
+ *  The metadata row (with disposed_at), blocks, grants and every event stay. */
 export async function dispose(c: MC) {
   const id = await access(c);
   if (id instanceof Response) return id;
@@ -182,23 +185,30 @@ export async function dispose(c: MC) {
     await logEvent(d, id, me, 'dispose_request', null, at).run();
     return c.json({ disposed: false }, 202);
   }
-  const files = await d.prepare('SELECT r2_key FROM tip_files WHERE case_id = ?').bind(id).all<{ r2_key: string }>();
-  const r2Keys = files.results.map(f => f.r2_key);
-  if (r2Keys.length) await c.env.TIP_FILES!.delete(r2Keys);
   const claimed = 'EXISTS (SELECT 1 FROM tip_cases WHERE id = ? AND disposed_at = ?)';
-  const results = await d.batch([
+  const [claim] = await d.batch([
     d.prepare(`UPDATE tip_cases SET report_ct = NULL, report_iv = NULL, disposed_at = ?
       WHERE id = ? AND status = 'closed' AND closed_at = ? AND disposed_at IS NULL`).bind(at, id, kase.closed_at),
-    d.prepare(`DELETE FROM tip_files WHERE case_id = ? AND ${claimed} RETURNING r2_key`).bind(id, id, at),
     ...['tip_messages', 'tip_notes', 'tip_case_keys', 'tip_reporter_keys', 'tip_upload_tokens']
       .map(t => d.prepare(`DELETE FROM ${t} WHERE case_id = ? AND ${claimed}`).bind(id, id, at)),
     d.prepare(`UPDATE tip_step_asides SET reason_ct = NULL, iv = NULL WHERE case_id = ? AND ${claimed}`).bind(id, id, at),
     d.prepare(`INSERT INTO tip_events (case_id, member_id, kind, at, detail) SELECT ?, ?, 'dispose', ?, NULL WHERE ${claimed}`)
       .bind(id, me, at, id, at),
   ]);
-  if (!results[0].meta.changes) return c.json({ error: 'not-disposable' }, 409);
-  // A file stored between the read above and the batch: its row is gone, so remove its object too.
-  const late = (results[1].results as { r2_key: string }[]).map(r => r.r2_key).filter(k => !r2Keys.includes(k));
-  if (late.length) await c.env.TIP_FILES!.delete(late);
+  if (!claim.meta.changes) return c.json({ error: 'not-disposable' }, 409);
+  try {
+    await removeCaseFiles(d, c.env.TIP_FILES!, id);
+  } catch {
+    // Left for the daily sweep; nothing is logged.
+  }
   return c.json({ disposed: true });
+}
+
+/** Deletes a case's R2 objects, then the tip_files rows for exactly those objects (idempotent; safe to repeat). */
+export async function removeCaseFiles(d: D1Database, bucket: R2Bucket, caseId: string): Promise<void> {
+  const { results } = await d.prepare('SELECT r2_key FROM tip_files WHERE case_id = ?').bind(caseId).all<{ r2_key: string }>();
+  if (!results.length) return;
+  const keys = results.map(r => r.r2_key);
+  await bucket.delete(keys);
+  await d.prepare('DELETE FROM tip_files WHERE case_id = ? AND r2_key IN (SELECT value FROM json_each(?))').bind(caseId, JSON.stringify(keys)).run();
 }

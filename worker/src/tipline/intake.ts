@@ -274,6 +274,10 @@ export async function uploadFile(c: C) {
   }
   if (!inserted.meta.changes) {
     await e.TIP_FILES.delete(r2Key);
+    // Disposed while uploading: the case no longer takes files.
+    if (!(await e.TIP_DB.prepare('SELECT 1 FROM tip_cases WHERE id = ? AND disposed_at IS NULL').bind(caseId).first())) {
+      return c.json({ error: 'not-found' }, 404);
+    }
     return c.json({ error: (await overCap(e, caseId, valid.message_id, bytes.length)) ?? 'too-large' }, 413);
   }
   return c.json({ ok: true });

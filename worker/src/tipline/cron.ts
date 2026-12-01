@@ -1,11 +1,13 @@
-// Daily tip line housekeeping (spec 9): deadline reminders to Ethics members and pruning of idle follow-up guards.
+// Daily tip line housekeeping (spec 8.5, 9): deadline reminders to Ethics members, pruning of idle follow-up guards and
+// the R2 sweep that finishes disposals.
 // Reminders go once each per case (a `reminder` event with the deadline as detail is written before sending).
 // Emails carry the code and which deadline only. Never log anything here.
 import type { TiplineEnv } from './env';
 import { alertReminder, type Reminder } from './alerts';
 import { daysSince } from './cases';
+import { removeCaseFiles } from './actions';
 
-type CronEnv = TiplineEnv & { TIP_DB: D1Database };
+type CronEnv = TiplineEnv & { TIP_DB: D1Database; TIP_FILES: R2Bucket };
 type Row = {
   id: string; code: string; received_at: string; acknowledged_at: string | null; assessed_at: string | null;
   opened_investigation_at: string | null; reported_to_board_at: string | null; feedback_at: string | null;
@@ -39,4 +41,13 @@ export async function tiplineCron(env: CronEnv, now: Date): Promise<void> {
   // Guards with no lock in force and no attempt in the last 24 hours carry no information worth keeping.
   await db.prepare(`DELETE FROM tip_followup_guards WHERE (locked_until IS NULL OR locked_until <= ?1)
     AND (updated_at IS NULL OR updated_at <= ?2)`).bind(at, new Date(now.getTime() - 86_400_000).toISOString()).run();
+  await sweepDisposedFiles(env);
+}
+
+/** Finishes disposal: R2 objects and file rows still attached to a disposed case (a failed step 2 of dispose, or an
+ *  upload that landed before the claim). Idempotent. */
+export async function sweepDisposedFiles(env: CronEnv): Promise<void> {
+  const { results } = await env.TIP_DB.prepare(`SELECT DISTINCT f.case_id FROM tip_files f JOIN tip_cases c ON c.id = f.case_id
+    WHERE c.disposed_at IS NOT NULL`).all<{ case_id: string }>();
+  for (const r of results) await removeCaseFiles(env.TIP_DB, env.TIP_FILES, r.case_id);
 }

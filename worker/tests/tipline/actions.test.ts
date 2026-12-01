@@ -410,21 +410,43 @@ describe('disposal failures', () => {
     expect(await events(caseId, 'dispose')).toEqual([]);
   };
 
-  it('an R2 failure leaves the case intact and a retry completes', async () => {
-    const { b, k } = await requested();
+  it('an R2 failure after the claim still disposes; the next cron run removes the objects and rows', async () => {
+    const { a, b, k } = await requested();
     const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map(m => vi.spyOn(console, m).mockImplementation(() => {}));
     overrides = { TIP_FILES: { get: () => null, delete: async () => { throw new Error('r2 down'); } } };
-    expect((await call('POST', `/cases/${k.id}/dispose`, b.token, {})).status).toBe(500);
+    const res = await call('POST', `/cases/${k.id}/dispose`, b.token, {});
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ disposed: true });
     for (const s of spies) expect(s).not.toHaveBeenCalled();
-    await intact(k.id);
+    const r = (await row(k.id))!;
+    expect(r.disposed_at).toEqual(expect.any(String));
+    expect(r.report_ct).toBeNull();
+    for (const t of ['tip_messages', 'tip_notes', 'tip_case_keys', 'tip_reporter_keys', 'tip_upload_tokens']) expect(await count(t, k.id)).toBe(0);
+    expect(await events(k.id, 'dispose')).toEqual([{ member_id: b.id, kind: 'dispose', detail: null }]);
+    expect(await count('tip_files', k.id)).toBe(1);
+    expect(await env.TIP_FILES.get(k.r2Key)).not.toBeNull();
+    // A live case's files are never swept.
+    const live = await makeCase([a, b]);
     overrides = {};
-    expect((await call('POST', `/cases/${k.id}/dispose`, b.token, {})).status).toBe(200);
-    expect((await row(k.id))!.disposed_at).toEqual(expect.any(String));
+    await tiplineCron({ ...bindings(), TIP_DB: env.TIP_DB, TIP_FILES: env.TIP_FILES } as never, new Date());
     expect(await count('tip_files', k.id)).toBe(0);
     expect(await env.TIP_FILES.get(k.r2Key)).toBeNull();
+    expect(await count('tip_files', live.id)).toBe(1);
+    expect(await env.TIP_FILES.get(live.r2Key)).not.toBeNull();
+    // Idempotent.
+    await tiplineCron({ ...bindings(), TIP_DB: env.TIP_DB, TIP_FILES: env.TIP_FILES } as never, new Date());
+    for (const s of spies) expect(s).not.toHaveBeenCalled();
   });
 
-  it('a case reopened between the check and the batch is not disposed', async () => {
+  it('when disposal wins the race, a reopen fails and the case stays disposed', async () => {
+    const { a, b, k } = await requested();
+    expect((await call('POST', `/cases/${k.id}/dispose`, b.token, {})).status).toBe(200);
+    expect((await call('POST', `/cases/${k.id}/status`, a.token, { status: 'investigation' })).status).toBe(404);
+    expect((await row(k.id))!.status).toBe('closed');
+    expect((await row(k.id))!.disposed_at).toEqual(expect.any(String));
+  });
+
+  it('when a reopen wins the race (between the check and the claim), nothing is deleted', async () => {
     const { b, k } = await requested();
     overrides = {
       TIP_DB: new Proxy(env.TIP_DB, {
@@ -444,6 +466,7 @@ describe('disposal failures', () => {
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ error: 'not-disposable' });
     await intact(k.id);
+    expect(await env.TIP_FILES.get(k.r2Key)).not.toBeNull();
   });
 
   it('a file upload that lands after disposal is refused and its object removed', async () => {
@@ -477,7 +500,8 @@ describe('disposal failures', () => {
       headers: { origin: ORIGIN, 'x-upload-token': token, 'x-iv': 'AAAAAAAAAAAAAAAA', 'content-type': 'application/octet-stream' },
       body: enc('late sealed bytes'),
     }), bindings(), ctx);
-    expect(res.status).not.toBe(200);
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: 'not-found' });
     expect(await count('tip_files', k.id)).toBe(1);
     expect((await env.TIP_FILES.list()).objects.length).toBe(before);
   });
