@@ -227,10 +227,11 @@ export async function activate(c: MC) {
   if (!target) return c.json({ error: 'not-found' }, 404);
   if (target.status !== 'pending' || !target.fingerprint) return c.json({ error: 'not-pending' }, 409);
   const fp = target.fingerprint;
-  // Blocks follow the person: a re-enrolled key gets no content key for a case the old key is blocked from.
+  // Blocks follow the person: no content key for a case the new key, or the key it replaces, is blocked from
+  // (the old key's effective blocks are copied to the new key below).
   const replaced = target.replaces_member_id;
-  const notBlocked = replaced ? ` AND NOT ${blockedSql('tc.id', '?')}` : '';
-  const notBlockedArgs = replaced ? [replaced] : [];
+  const notBlocked = ` AND NOT ${blockedSql('tc.id', '?')}${replaced ? ` AND NOT ${blockedSql('tc.id', '?')}` : ''}`;
+  const notBlockedArgs = replaced ? [targetId, replaced] : [targetId];
 
   if (target.role === 'audit') {
     if (keys.length) return c.json({ error: 'audit-takes-no-keys' }, 400);
@@ -260,8 +261,8 @@ export async function activate(c: MC) {
   const retire = retired && retired.status !== 'inactive' ? retired : null;
 
   const statements = keys.map(k => db.prepare(`INSERT INTO tip_case_keys (case_id, recipient_fingerprint, recipient_kind, wrapped_ck, eph_pub)
-    SELECT ?, ?, 'member', ?, ? WHERE EXISTS (SELECT 1 FROM tip_cases WHERE id = ? AND disposed_at IS NULL)`)
-    .bind(k.caseId, fp, `${k.wrapped.iv}.${k.wrapped.ct}`, k.wrapped.ephPub, k.caseId));
+    SELECT ?, ?, 'member', ?, ? WHERE EXISTS (SELECT 1 FROM tip_cases tc WHERE tc.id = ? AND tc.disposed_at IS NULL${notBlocked})`)
+    .bind(k.caseId, fp, `${k.wrapped.iv}.${k.wrapped.ct}`, k.wrapped.ephPub, k.caseId, ...notBlockedArgs));
   if (retire) {
     statements.push(
       db.prepare(`UPDATE tip_members SET status = 'inactive', deactivated_at = ? WHERE id = ? AND status <> 'inactive' AND ${ok}`)
@@ -278,12 +279,17 @@ export async function activate(c: MC) {
       .bind(actor.id, now, `${targetId} ${fp}`, targetId, actor.id, now),
   );
   if (replaced) {
-    // Only if the activation happened: blocks on the old key now also hold the new one, and blocks the old
-    // key recorded stay in force under the new id.
+    // Only if the activation happened: blocks on the old key now also hold the new one (an effective old block
+    // overwrites the new key's row; a partial one only fills a missing row), and votes the old key cast stay
+    // attributed to the person under the new id.
     const happened = "EXISTS (SELECT 1 FROM tip_members WHERE id = ? AND status = 'active' AND activated_by = ? AND activated_at = ?)";
     statements.push(
-      db.prepare(`INSERT OR IGNORE INTO tip_blocks (case_id, member_id, blocked_by_1, blocked_by_2, created_at)
-        SELECT case_id, ?, blocked_by_1, blocked_by_2, created_at FROM tip_blocks WHERE member_id = ? AND ${happened}`)
+      db.prepare(`INSERT INTO tip_blocks (case_id, member_id, blocked_by_1, blocked_by_2, created_at)
+        SELECT case_id, ?, blocked_by_1, blocked_by_2, created_at FROM tip_blocks WHERE member_id = ? AND ${happened}
+        ON CONFLICT (case_id, member_id) DO UPDATE SET
+          blocked_by_1 = excluded.blocked_by_1, blocked_by_2 = excluded.blocked_by_2, created_at = excluded.created_at
+        WHERE excluded.blocked_by_1 IS NOT NULL AND excluded.blocked_by_2 IS NOT NULL AND excluded.blocked_by_1 <> excluded.blocked_by_2
+          AND excluded.blocked_by_1 <> excluded.member_id AND excluded.blocked_by_2 <> excluded.member_id`)
         .bind(targetId, replaced, targetId, actor.id, now),
       db.prepare(`UPDATE tip_blocks SET blocked_by_1 = ? WHERE blocked_by_1 = ? AND ${happened}`).bind(targetId, replaced, targetId, actor.id, now),
       db.prepare(`UPDATE tip_blocks SET blocked_by_2 = ? WHERE blocked_by_2 = ? AND ${happened}`).bind(targetId, replaced, targetId, actor.id, now),

@@ -253,6 +253,7 @@ export async function blockMember(c: MC) {
   if (b.memberId === me) return c.json({ error: 'not-self' }, 403);
   const target = await getTarget(c, b.memberId);
   if (!target) return c.json({ error: 'not-found' }, 404);
+  if (target.status !== 'active') return c.json({ error: 'target-not-active' }, 409);
   const db = c.env.TIP_DB!;
   const now = new Date().toISOString();
   // One transaction; the event is written only if the upsert changed a row (changes() of the previous statement).
@@ -265,6 +266,9 @@ export async function blockMember(c: MC) {
       WHERE tip_blocks.blocked_by_2 IS NULL AND tip_blocks.blocked_by_1 <> excluded.blocked_by_1`).bind(id, target.id, me, now),
     db.prepare("INSERT INTO tip_events (case_id, member_id, kind, at, detail) SELECT ?, ?, 'block', ?, ? WHERE changes() > 0")
       .bind(id, me, now, target.id),
+    // Once the block is effective the server also drops the member's content key for the case.
+    db.prepare(`DELETE FROM tip_case_keys WHERE case_id = ? AND recipient_kind = 'member' AND recipient_fingerprint = ?
+      AND ${blockedSql('?', '?')}`).bind(id, target.fingerprint, id, target.id),
   ]);
   if (!res.meta.changes) return c.json({ error: 'already-recorded' }, 409);
   const effective = !!(await db.prepare(`SELECT 1 FROM tip_cases c WHERE c.id = ?2 AND ${BLOCKED}`).bind(target.id, id).first());
