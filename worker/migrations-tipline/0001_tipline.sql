@@ -82,8 +82,9 @@ CREATE TABLE tip_files (
 );
 CREATE INDEX tip_files_case ON tip_files (case_id, message_id);
 
--- Re-enrolment adds a NEW row and sets the old one inactive, so the event history keeps
--- which key opened what. A username is unique only among rows that are not inactive.
+-- Re-enrolment adds a NEW pending row (replaces_member_id = the old row); activating it sets the old
+-- row inactive in the same batch, so the event history keeps which key opened what and there is never
+-- a moment with fewer key holders. Per username: at most one active row and at most one pending row.
 CREATE TABLE tip_members (
   id TEXT PRIMARY KEY,
   username TEXT NOT NULL,
@@ -100,9 +101,11 @@ CREATE TABLE tip_members (
   status TEXT NOT NULL CHECK (status IN ('invited', 'pending', 'active', 'inactive')),
   activated_by TEXT,
   activated_at TEXT,
-  deactivated_at TEXT
+  deactivated_at TEXT,
+  replaces_member_id TEXT                    -- re-enrolment: the row this key retires on activation
 );
-CREATE UNIQUE INDEX tip_members_username_live ON tip_members (lower(username)) WHERE status <> 'inactive';
+CREATE UNIQUE INDEX tip_members_username_active ON tip_members (lower(username)) WHERE status = 'active';
+CREATE UNIQUE INDEX tip_members_username_pending ON tip_members (lower(username)) WHERE status IN ('invited', 'pending');
 
 -- Effective only when both blocked_by_1 and blocked_by_2 are set.
 CREATE TABLE tip_blocks (
@@ -158,6 +161,8 @@ CREATE TABLE tip_invites (
   token_hash TEXT NOT NULL UNIQUE,
   role TEXT NOT NULL CHECK (role IN ('ethics', 'audit')),
   display_role TEXT,
+  username TEXT NOT NULL,                    -- lowercased; enrolment must use exactly this username
+  replaces_member_id TEXT,                   -- re-enrolment of this member (same role, same username)
   activate_on_enroll INTEGER NOT NULL DEFAULT 0,
   expires_at TEXT NOT NULL,
   used_at TEXT

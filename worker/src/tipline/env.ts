@@ -20,6 +20,6 @@ export function tiplineOn(env: TiplineEnv): env is TiplineEnv & { TIP_DB: D1Data
 /** Allowed tip_events.kind values (ruling: TEXT validated in app code, no CHECK constraint). */
 export const EVENT_KINDS = [
   'open', 'file_open', 'print', 'status', 'acknowledge', 'message', 'note', 'block', 'step_aside', 'grant',
-  'revoke', 'enroll', 'activate', 'deactivate', 'dispose_request', 'dispose', 'reminder',
+  'revoke', 'invite', 'enroll', 'activate', 'deactivate', 'dispose_request', 'dispose', 'reminder',
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];

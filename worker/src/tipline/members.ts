@@ -5,7 +5,7 @@
 import type { Context } from 'hono';
 import type { TiplineEnv } from './env';
 import { alertKeyChange } from './alerts';
-import { hashPassword, signMemberSession, verifyPassword, type MC } from './auth';
+import { hashPassword, secretOk, signMemberSession, verifyPassword, type MC } from './auth';
 import { b64, fingerprintOf, inBackground, iv, limited, salt, sha256Hex, shape, validKey } from './intake';
 
 type Env = TiplineEnv & { TIP_DB: D1Database; TIP_FILES: R2Bucket };
@@ -14,7 +14,11 @@ type MemberRow = {
   id: string; username: string; display_name: string; display_role: string; role: 'ethics' | 'audit'; status: string;
   fingerprint: string | null; pub_key: string | null; wrapped_priv: string | null; priv_salt: string | null;
   password_hash: string | null; password_salt: string | null; activated_by: string | null; activated_at: string | null;
-  deactivated_at: string | null;
+  deactivated_at: string | null; replaces_member_id: string | null;
+};
+type InviteRow = {
+  id: string; role: 'ethics' | 'audit'; display_role: string | null; username: string; replaces_member_id: string | null;
+  activate_on_enroll: number;
 };
 
 const INVITE_TTL_MS = 7 * 24 * 3600_000;
@@ -31,11 +35,22 @@ const text = (v: unknown, max: number): v is string =>
 const randomB64 = (n: number) =>
   btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(n)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const label = (m: { display_role: string; fingerprint: string | null }) => `${m.display_role}, key ${m.fingerprint}`;
-const event = (db: D1Database, kind: 'enroll' | 'activate' | 'deactivate', memberId: string | null, detail: string, at: string) =>
+const event = (db: D1Database, kind: 'invite' | 'enroll' | 'activate', memberId: string | null, detail: string, at: string) =>
   db.prepare('INSERT INTO tip_events (case_id, member_id, kind, at, detail) VALUES (NULL, ?, ?, ?, ?)').bind(memberId, kind, at, detail);
+const liveByUsername = (db: D1Database, username: string) =>
+  db.prepare("SELECT * FROM tip_members WHERE lower(username) = lower(?) AND status <> 'inactive'").bind(username).all<MemberRow>().then(r => r.results);
+const getMember = (db: D1Database, id: string) => db.prepare('SELECT * FROM tip_members WHERE id = ?').bind(id).first<MemberRow>();
 
 async function readJson(c: { req: { json(): Promise<unknown> } }): Promise<unknown> {
   try { return await c.req.json(); } catch { return null; }
+}
+
+/** A key that is the vault key, or already a member key or any case recipient, is refused. */
+async function keyInUse(e: Env, fingerprint: string): Promise<boolean> {
+  if (await validKey(e.TIPLINE_VAULT_PUB) && (await fingerprintOf(e.TIPLINE_VAULT_PUB!)) === fingerprint) return true;
+  return !!(await e.TIP_DB.prepare(
+    'SELECT 1 FROM tip_members WHERE fingerprint = ?1 UNION ALL SELECT 1 FROM tip_case_keys WHERE recipient_fingerprint = ?1 LIMIT 1',
+  ).bind(fingerprint).first());
 }
 
 type EnrolIn = {
@@ -56,10 +71,12 @@ function parseEnrol(b: unknown): EnrolIn | null {
   return b as unknown as EnrolIn;
 }
 
-/** POST /auth/enroll: invite token + new key. Pending until another member activates it,
- *  except the one-time bootstrap invite for the first Chair (only while no Ethics key is active). */
+/** POST /auth/enroll: invite token + new key, always for the invite's username. Pending until another
+ *  member activates it, except the one-time bootstrap invite while no Ethics key is active at all.
+ *  Re-enrolment never touches the old key here; activation retires it (activate below). */
 export async function enroll(c: C) {
   const e = env(c);
+  if (await limited(c, 'tipenroll')) return c.json({ error: 'rate-limited' }, 429);
   const body = parseEnrol(await readJson(c));
   if (!body || !(await validKey(body.pub))) return c.json({ error: 'invalid-body' }, 400);
   const fingerprint = await fingerprintOf(body.pub);
@@ -67,18 +84,15 @@ export async function enroll(c: C) {
 
   const now = new Date().toISOString();
   const invite = await e.TIP_DB.prepare('SELECT * FROM tip_invites WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?')
-    .bind(await sha256Hex(body.inviteToken), now)
-    .first<{ id: string; role: 'ethics' | 'audit'; display_role: string | null; activate_on_enroll: number }>();
+    .bind(await sha256Hex(body.inviteToken), now).first<InviteRow>();
   if (!invite) return c.json({ error: 'invite-invalid' }, 400);
-  if (await e.TIP_DB.prepare('SELECT 1 FROM tip_members WHERE fingerprint = ?').bind(fingerprint).first()) {
-    return c.json({ error: 'key-in-use' }, 409);
-  }
-  const old = await e.TIP_DB.prepare("SELECT * FROM tip_members WHERE lower(username) = lower(?) AND status <> 'inactive'")
-    .bind(body.username).first<MemberRow>();
-  const otherEthics = await e.TIP_DB.prepare(
-    "SELECT COUNT(*) AS n FROM tip_members WHERE role = 'ethics' AND status = 'active' AND lower(username) <> lower(?)",
-  ).bind(body.username).first<number>('n');
-  const activate = invite.activate_on_enroll === 1 && invite.role === 'ethics' && otherEthics === 0;
+  if (body.username.toLowerCase() !== invite.username) return c.json({ error: 'invite-mismatch' }, 409);
+  if (await keyInUse(e, fingerprint)) return c.json({ error: 'key-in-use' }, 409);
+  // Only the member a re-enrolment invite names may hold the username alongside the new key.
+  const live = await liveByUsername(e.TIP_DB, invite.username);
+  if (live.some(m => m.id !== invite.replaces_member_id)) return c.json({ error: 'username-taken' }, 409);
+  const activeEthics = await e.TIP_DB.prepare("SELECT COUNT(*) AS n FROM tip_members WHERE role = 'ethics' AND status = 'active'").first<number>('n');
+  const activate = invite.activate_on_enroll === 1 && invite.role === 'ethics' && activeEthics === 0;
   const pw = await hashPassword(body.password);
 
   // Claim the invite atomically; checks above refuse bad bodies without burning it.
@@ -90,69 +104,83 @@ export async function enroll(c: C) {
   const status = activate ? 'active' : 'pending';
   const displayRole = invite.display_role ?? (invite.role === 'ethics' ? 'Ethics Committee Member' : 'Audit Committee Member');
   const db = e.TIP_DB;
-  const statements: D1PreparedStatement[] = [];
-  if (old) {
-    // Re-enrolment: the old key row stays for the history, inactive and with no content keys.
-    statements.push(
-      db.prepare("UPDATE tip_members SET status = 'inactive', deactivated_at = ? WHERE id = ?").bind(now, old.id),
-      db.prepare("DELETE FROM tip_case_keys WHERE recipient_kind = 'member' AND recipient_fingerprint = ?").bind(old.fingerprint),
-      event(db, 'deactivate', id, `${old.id} ${old.fingerprint}`, now),
-    );
-  }
-  statements.push(
+  const statements = [
     db.prepare(`INSERT INTO tip_members (id, username, display_name, display_role, alert_email, role, password_hash, password_salt,
-      pub_key, fingerprint, wrapped_priv, priv_salt, status, activated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(id, body.username, body.displayName.trim(), displayRole, body.alertEmail ?? null, invite.role, pw.hash, pw.salt,
-        body.pub, fingerprint, `${body.wrappedPriv.iv}.${body.wrappedPriv.ct}`, body.wrappedPriv.salt, status, activate ? now : null),
+      pub_key, fingerprint, wrapped_priv, priv_salt, status, activated_at, replaces_member_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(id, invite.username, body.displayName.trim(), displayRole, body.alertEmail ?? null, invite.role, pw.hash, pw.salt,
+        body.pub, fingerprint, `${body.wrappedPriv.iv}.${body.wrappedPriv.ct}`, body.wrappedPriv.salt, status, activate ? now : null,
+        invite.replaces_member_id),
     event(db, 'enroll', id, `${id} ${fingerprint}`, now),
-  );
+  ];
   if (activate) statements.push(event(db, 'activate', null, `${id} ${fingerprint} bootstrap`, now));
   try {
     await db.batch(statements);
   } catch (err) {
-    // Two enrolments racing for one username: the partial unique index refuses the second.
-    if (/UNIQUE constraint failed/.test(String(err))) return c.json({ error: 'username-taken' }, 409);
+    // Racing enrolments: the fingerprint column or a username index refuses the second.
+    if (/UNIQUE constraint failed/.test(String(err))) {
+      return c.json({ error: /fingerprint/.test(String(err)) ? 'key-in-use' : 'username-taken' }, 409);
+    }
     throw err;
-  }
-  if (old?.status === 'active') {
-    await inBackground(c, alertKeyChange(e, 'deactivated', { role: old.display_role, fingerprint: old.fingerprint! }, 're-enrolment of the same username'));
   }
   if (activate) await inBackground(c, alertKeyChange(e, 'activated', { role: displayRole, fingerprint }, 'the bootstrap invite'));
   return c.json({ status });
 }
 
-/** POST /auth/login: one generic 401 for any failure. Pending members sign in but see no cases. */
+/** POST /auth/login: one generic 401 for any failure. Pending members sign in but see no cases.
+ *  While a re-enrolment waits, the username has two rows; the new (pending) one is tried first. */
 export async function login(c: C) {
   const e = env(c);
   if (await limited(c, 'tiplogin')) return c.json({ error: 'rate-limited' }, 429);
-  if (!e.TIPLINE_SESSION_SECRET) return c.json({ error: 'not-configured' }, 503);
+  if (!secretOk(e.TIPLINE_SESSION_SECRET)) return c.json({ error: 'not-configured' }, 503);
   const b = await readJson(c);
   if (!shape(b, ['username', 'password']) || !text(b.username, 64) || typeof b.password !== 'string' || b.password.length > 256) {
     return c.json({ error: 'invalid-credentials' }, 401);
   }
-  const row = await e.TIP_DB.prepare(
-    "SELECT * FROM tip_members WHERE lower(username) = lower(?) AND status IN ('pending', 'active') AND password_hash IS NOT NULL",
-  ).bind(b.username.trim()).first<MemberRow>();
-  const ok = await verifyPassword(b.password, row?.password_hash ?? DUMMY.hash, row?.password_salt ?? DUMMY.salt);
-  if (!row || !ok) return c.json({ error: 'invalid-credentials' }, 401);
+  const { results } = await e.TIP_DB.prepare(`SELECT * FROM tip_members WHERE lower(username) = lower(?)
+    AND status IN ('pending', 'active') AND password_hash IS NOT NULL ORDER BY status = 'pending' DESC`).bind(b.username.trim()).all<MemberRow>();
+  let row: MemberRow | undefined;
+  for (const r of results) {
+    if (await verifyPassword(b.password, r.password_hash!, r.password_salt!)) { row = r; break; }
+  }
+  if (!results.length) await verifyPassword(b.password, DUMMY.hash, DUMMY.salt);
+  if (!row) return c.json({ error: 'invalid-credentials' }, 401);
   const [wIv, wCt] = (row.wrapped_priv ?? '.').split('.');
   return c.json({
-    token: await signMemberSession(row.id, Date.now(), e.TIPLINE_SESSION_SECRET),
+    token: await signMemberSession(row.id, Date.now(), e.TIPLINE_SESSION_SECRET!),
     member: { id: row.id, role: row.role, displayRole: row.display_role, status: row.status, fingerprint: row.fingerprint },
     wrappedPriv: { salt: row.priv_salt, iv: wIv, ct: wCt },
   });
 }
 
-/** POST /invites (active Ethics only): the token is shown once; only its hash is stored. */
+/** POST /invites (active Ethics only): bound to one username; the token is shown once, only its hash is
+ *  stored. `replacesMemberId` (re-enrolment) must name that username's live member of the same role. */
 export async function createInvite(c: MC) {
+  const db = c.env.TIP_DB!;
   const b = await readJson(c);
-  if (!shape(b, ['role', 'displayRole']) || (b.role !== 'ethics' && b.role !== 'audit') || !text(b.displayRole, 60)) {
+  const keys = ['role', 'displayRole', 'username'];
+  if (!shape(b, b && typeof b === 'object' && Object.hasOwn(b, 'replacesMemberId') ? [...keys, 'replacesMemberId'] : keys)) {
     return c.json({ error: 'invalid-body' }, 400);
   }
+  if ((b.role !== 'ethics' && b.role !== 'audit') || !text(b.displayRole, 60) || typeof b.username !== 'string' || !USERNAME.test(b.username)) {
+    return c.json({ error: 'invalid-body' }, 400);
+  }
+  const replaces = b.replacesMemberId;
+  if (replaces !== undefined && typeof replaces !== 'string') return c.json({ error: 'invalid-body' }, 400);
+  const username = b.username.toLowerCase();
+  const live = await liveByUsername(db, username);
+  if (replaces === undefined) {
+    if (live.length) return c.json({ error: 'username-taken' }, 409);
+  } else if (live.length !== 1 || live[0].id !== replaces || live[0].role !== b.role) {
+    return c.json({ error: 'invite-mismatch' }, 409);
+  }
   const token = randomB64(32);
-  const expiresAt = new Date(Date.now() + INVITE_TTL_MS).toISOString();
-  await c.env.TIP_DB!.prepare(`INSERT INTO tip_invites (id, token_hash, role, display_role, activate_on_enroll, expires_at)
-    VALUES (?, ?, ?, ?, 0, ?)`).bind(crypto.randomUUID(), await sha256Hex(token), b.role, b.displayRole.trim(), expiresAt).run();
+  const now = new Date();
+  await db.batch([
+    db.prepare(`INSERT INTO tip_invites (id, token_hash, role, display_role, username, replaces_member_id, activate_on_enroll, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, 0, ?)`).bind(crypto.randomUUID(), await sha256Hex(token), b.role, b.displayRole.trim(), username,
+      replaces ?? null, new Date(now.getTime() + INVITE_TTL_MS).toISOString()),
+    event(db, 'invite', c.var.member.id, `${b.role} ${username}`, now.toISOString()),
+  ]);
   return c.json({ inviteUrl: `${c.env.SITE_URL.replace(/\/+$/, '')}/ethics/enroll/#${token}` });
 }
 
@@ -161,13 +189,11 @@ export async function listMembers(c: MC) {
   const { results } = await c.env.TIP_DB!.prepare('SELECT * FROM tip_members ORDER BY status, display_name').all<MemberRow>();
   return c.json({
     members: results.map(m => ({
-      id: m.id, username: m.username, displayName: m.display_name, displayRole: m.display_role, role: m.role, status: m.status,
-      fingerprint: m.fingerprint, pub: m.pub_key, activatedBy: m.activated_by, activatedAt: m.activated_at, deactivatedAt: m.deactivated_at,
+      id: m.id, displayName: m.display_name, displayRole: m.display_role, role: m.role, status: m.status,
+      fingerprint: m.fingerprint, pub: m.pub_key, activatedBy: m.activated_by,
     })),
   });
 }
-
-const getMember = (db: D1Database, id: string) => db.prepare('SELECT * FROM tip_members WHERE id = ?').bind(id).first<MemberRow>();
 
 type KeyIn = { caseId: string; wrapped: { fingerprint: string; ephPub: string; iv: string; ct: string } };
 
@@ -184,16 +210,19 @@ function parseKeys(b: unknown): KeyIn[] | null {
   return b.keys as KeyIn[];
 }
 
-/** POST /members/:id/activate (active Ethics, not self). An Ethics target must arrive with its content
- *  key re-sealed for every case that is not disposed; an Audit target takes none (per-case grants). */
+/** POST /members/:id/activate (active Ethics, not self, not one's own replacement). An Ethics target must
+ *  arrive with its content key re-sealed for every case that is not disposed; an Audit target takes none.
+ *  A re-enrolment target retires the key it replaces in the same batch. */
 export async function activate(c: MC) {
   const db = c.env.TIP_DB!;
-  const actor = c.var.member;
+  const actor = (await getMember(db, c.var.member.id))!;
   const targetId = c.req.param('id') ?? '';
-  if (targetId === actor.id) return c.json({ error: 'not-self' }, 403);
+  const target = await getMember(db, targetId);
+  if (targetId === actor.id || (target && target.username.toLowerCase() === actor.username.toLowerCase())) {
+    return c.json({ error: 'not-self' }, 403);
+  }
   const keys = parseKeys(await readJson(c));
   if (!keys) return c.json({ error: 'invalid-body' }, 400);
-  const target = await getMember(db, targetId);
   if (!target) return c.json({ error: 'not-found' }, 404);
   if (target.status !== 'pending' || !target.fingerprint) return c.json({ error: 'not-pending' }, 409);
   const fp = target.fingerprint;
@@ -212,54 +241,91 @@ export async function activate(c: MC) {
   }
 
   const now = new Date().toISOString();
-  // One transaction. The status change re-checks, inside the batch, that every open case now holds a key
-  // for the target and that the actor is still an active Ethics member (a case may arrive meanwhile).
-  const coverage = target.role === 'ethics'
-    ? `AND NOT EXISTS (SELECT 1 FROM tip_cases tc WHERE tc.disposed_at IS NULL AND NOT EXISTS (
-         SELECT 1 FROM tip_case_keys k WHERE k.case_id = tc.id AND k.recipient_fingerprint = ?1))`
-    : 'AND ?1 IS NOT NULL';
-  const statements = [
-    ...keys.map(k => db.prepare(`INSERT OR REPLACE INTO tip_case_keys (case_id, recipient_fingerprint, recipient_kind, wrapped_ck, eph_pub)
-      SELECT ?, ?, 'member', ?, ? WHERE EXISTS (SELECT 1 FROM tip_cases WHERE id = ? AND disposed_at IS NULL)`)
-      .bind(k.caseId, fp, `${k.wrapped.iv}.${k.wrapped.ct}`, k.wrapped.ephPub, k.caseId)),
-    db.prepare(`UPDATE tip_members SET status = 'active', activated_by = ?2, activated_at = ?3
-      WHERE id = ?4 AND status = 'pending'
-        AND EXISTS (SELECT 1 FROM tip_members a WHERE a.id = ?2 AND a.status = 'active' AND a.role = 'ethics') ${coverage}`)
-      .bind(fp, actor.id, now, targetId),
+  // Re-checked inside the batch (one transaction): the target is still pending, the actor is still an
+  // active Ethics member and, for an Ethics target, every open case now holds a key for it.
+  const ok = `EXISTS (SELECT 1 FROM tip_members t WHERE t.id = ? AND t.status = 'pending')
+    AND EXISTS (SELECT 1 FROM tip_members a WHERE a.id = ? AND a.status = 'active' AND a.role = 'ethics')`
+    + (target.role === 'ethics'
+      ? ` AND NOT EXISTS (SELECT 1 FROM tip_cases tc WHERE tc.disposed_at IS NULL AND NOT EXISTS (
+          SELECT 1 FROM tip_case_keys k WHERE k.case_id = tc.id AND k.recipient_fingerprint = ?))`
+      : '');
+  const okArgs = target.role === 'ethics' ? [targetId, actor.id, fp] : [targetId, actor.id];
+  const retired = target.replaces_member_id ? await getMember(db, target.replaces_member_id) : null;
+  const retire = retired && retired.status !== 'inactive' ? retired : null;
+
+  const statements = keys.map(k => db.prepare(`INSERT INTO tip_case_keys (case_id, recipient_fingerprint, recipient_kind, wrapped_ck, eph_pub)
+    SELECT ?, ?, 'member', ?, ? WHERE EXISTS (SELECT 1 FROM tip_cases WHERE id = ? AND disposed_at IS NULL)`)
+    .bind(k.caseId, fp, `${k.wrapped.iv}.${k.wrapped.ct}`, k.wrapped.ephPub, k.caseId));
+  if (retire) {
+    statements.push(
+      db.prepare(`UPDATE tip_members SET status = 'inactive', deactivated_at = ? WHERE id = ? AND status <> 'inactive' AND ${ok}`)
+        .bind(now, retire.id, ...okArgs),
+      ...retireStatements(db, retire, actor.id, now),
+    );
+  }
+  const activateAt = statements.length;
+  statements.push(
+    db.prepare(`UPDATE tip_members SET status = 'active', activated_by = ?, activated_at = ? WHERE id = ? AND ${ok}`)
+      .bind(actor.id, now, targetId, ...okArgs),
     db.prepare(`INSERT INTO tip_events (case_id, member_id, kind, at, detail) SELECT NULL, ?, 'activate', ?, ?
       WHERE EXISTS (SELECT 1 FROM tip_members WHERE id = ? AND status = 'active' AND activated_by = ? AND activated_at = ?)`)
       .bind(actor.id, now, `${targetId} ${fp}`, targetId, actor.id, now),
-  ];
-  const results = await db.batch(statements);
-  if (!results[keys.length].meta.changes) {
+  );
+  let results: D1Result[];
+  try {
+    results = await db.batch(statements);
+  } catch (err) {
+    // A key row for this case and fingerprint already exists: nothing was written (one transaction).
+    if (/UNIQUE constraint failed/.test(String(err))) return c.json({ error: 'key-in-use' }, 409);
+    throw err;
+  }
+  if (!results[activateAt].meta.changes) {
     await db.prepare(`DELETE FROM tip_case_keys WHERE recipient_fingerprint = ? AND recipient_kind = 'member'
       AND EXISTS (SELECT 1 FROM tip_members WHERE fingerprint = ? AND status = 'pending')`).bind(fp, fp).run();
     return c.json({ error: 'incomplete-rekey' }, 409);
   }
-  const me = await getMember(db, actor.id);
-  await inBackground(c, alertKeyChange(c.env as Env, 'activated', { role: target.display_role, fingerprint: fp }, label(me!)));
+  const by = label(actor);
+  if (retire) await inBackground(c, alertKeyChange(c.env as Env, 'deactivated', { role: retire.display_role, fingerprint: retire.fingerprint ?? 'none' }, by));
+  await inBackground(c, alertKeyChange(c.env as Env, 'activated', { role: target.display_role, fingerprint: fp }, by));
   return c.json({ status: 'active' });
 }
 
-/** POST /members/:id/deactivate (active Ethics): the key loses every content key it held. */
+/** After a conditional UPDATE to inactive at `now`: drop the member's content keys and log it, only if it happened. */
+function retireStatements(db: D1Database, m: MemberRow, actorId: string, now: string) {
+  const happened = "EXISTS (SELECT 1 FROM tip_members WHERE id = ? AND status = 'inactive' AND deactivated_at = ?)";
+  return [
+    db.prepare(`DELETE FROM tip_case_keys WHERE recipient_kind = 'member' AND recipient_fingerprint = ? AND ${happened}`)
+      .bind(m.fingerprint, m.id, now),
+    db.prepare(`INSERT INTO tip_events (case_id, member_id, kind, at, detail) SELECT NULL, ?, 'deactivate', ?, ? WHERE ${happened}`)
+      .bind(actorId, now, `${m.id} ${m.fingerprint}`, m.id, now),
+  ];
+}
+
+/** POST /members/:id/deactivate (active Ethics): the key loses every content key it held. Guards run inside
+ *  the UPDATE, so concurrent deactivations can never leave no active Ethics key. */
 export async function deactivate(c: MC) {
   const db = c.env.TIP_DB!;
-  const actor = c.var.member;
+  const actorId = c.var.member.id;
   const target = await getMember(db, c.req.param('id') ?? '');
   if (!target) return c.json({ error: 'not-found' }, 404);
   if (target.status === 'inactive') return c.json({ error: 'already-inactive' }, 409);
-  if (target.role === 'ethics' && target.status === 'active') {
-    const n = await db.prepare("SELECT COUNT(*) AS n FROM tip_members WHERE role = 'ethics' AND status = 'active'").first<number>('n');
-    // Without an active Ethics key only the vault ceremony could recover the cases.
-    if (n === 1) return c.json({ error: 'last-key-holder' }, 409);
-  }
   const now = new Date().toISOString();
-  await db.batch([
-    db.prepare("UPDATE tip_members SET status = 'inactive', deactivated_at = ? WHERE id = ?").bind(now, target.id),
-    db.prepare("DELETE FROM tip_case_keys WHERE recipient_kind = 'member' AND recipient_fingerprint = ?").bind(target.fingerprint),
-    event(db, 'deactivate', actor.id, `${target.id} ${target.fingerprint}`, now),
+  const [updated] = await db.batch([
+    db.prepare(`UPDATE tip_members SET status = 'inactive', deactivated_at = ? WHERE id = ? AND status <> 'inactive'
+      AND (role <> 'ethics' OR status <> 'active'
+        OR EXISTS (SELECT 1 FROM tip_members o WHERE o.role = 'ethics' AND o.status = 'active' AND o.id <> tip_members.id))
+      AND EXISTS (SELECT 1 FROM tip_members a WHERE a.id = ? AND a.status = 'active' AND a.role = 'ethics')`)
+      .bind(now, target.id, actorId),
+    ...retireStatements(db, target, actorId, now),
   ]);
-  const me = await getMember(db, actor.id);
-  await inBackground(c, alertKeyChange(c.env as Env, 'deactivated', { role: target.display_role, fingerprint: target.fingerprint ?? 'none' }, label(me!)));
+  if (!updated.meta.changes) {
+    const actor = await getMember(db, actorId);
+    if (actor?.status !== 'active' || actor.role !== 'ethics') return c.json({ error: 'forbidden' }, 403);
+    const now2 = await getMember(db, target.id);
+    // Without an active Ethics key only the vault ceremony could recover the cases.
+    return c.json({ error: now2?.status === 'inactive' ? 'already-inactive' : 'last-key-holder' }, 409);
+  }
+  const actor = await getMember(db, actorId);
+  await inBackground(c, alertKeyChange(c.env as Env, 'deactivated', { role: target.display_role, fingerprint: target.fingerprint ?? 'none' }, label(actor!)));
   return c.json({ status: 'inactive' });
 }

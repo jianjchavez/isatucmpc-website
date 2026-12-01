@@ -17,7 +17,7 @@ export default defineConfig({
             TEST_MIGRATIONS: migrations,
             TEST_TIP_MIGRATIONS: tipMigrations,
             TIPLINE_ENABLED: 'on',
-            TIPLINE_SESSION_SECRET: 'test-tipline-session-secret',
+            TIPLINE_SESSION_SECRET: 'test-tipline-session-secret-32-chars-min',
             TIPLINE_VAULT_PUB: 'test-vault-pub',
             TIPLINE_FAKE_SALT_SECRET: 'test-fake-salt-secret',
           },

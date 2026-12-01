@@ -35,6 +35,11 @@ tipline.use('*', async (c, next) => {
   await next();
 });
 
+// Case routes are for active key holders only. Hono runs middleware only for handlers registered
+// after it, so this guard comes before every route: Task 6 case routes MUST stay below it.
+tipline.use('/cases', requireMember, requireActive);
+tipline.use('/cases/*', requireMember, requireActive);
+
 // Liveness probe for the gate; reveals nothing beyond "the tip line is on".
 tipline.get('/_ping', c => c.json({ ok: true }));
 
@@ -55,9 +60,6 @@ tipline.post('/invites', capBody(4 * 1024), requireMember, requireActiveEthics, 
 tipline.get('/members', requireMember, requireActive, listMembers);
 tipline.post('/members/:id/activate', capBody(MAX_BODY_BYTES), requireMember, requireActiveEthics, activate);
 tipline.post('/members/:id/deactivate', capBody(4 * 1024), requireMember, requireActiveEthics, deactivate);
-// Case routes (Task 6) are for active key holders only; the guard is in place before they exist.
-tipline.use('/cases', requireMember, requireActive);
-tipline.use('/cases/*', requireMember, requireActive);
 
 // Never fall back to Hono's default handler, which logs the error.
 tipline.onError((_err, c) => c.json({ error: 'server-error' }, 500));

@@ -23,22 +23,23 @@ describe('tipline schema', () => {
     expect(await cols('tip_case_keys')).toEqual(['case_id', 'recipient_fingerprint', 'recipient_kind', 'wrapped_ck', 'eph_pub']);
     expect(await cols('tip_reporter_keys')).toEqual(['case_id', 'wrapped_priv', 'wrap_salt', 'auth_salt', 'auth_hash']);
     expect(await cols('tip_followup_guards')).toEqual(['key_hash', 'failed_attempts', 'locked_until']);
-    expect(await cols('tip_invites')).toEqual(['id', 'token_hash', 'role', 'display_role', 'activate_on_enroll', 'expires_at', 'used_at']);
+    expect(await cols('tip_invites')).toEqual(['id', 'token_hash', 'role', 'display_role', 'username', 'replaces_member_id', 'activate_on_enroll', 'expires_at', 'used_at']);
     expect(await cols('tip_upload_tokens')).toEqual(['token_hash', 'case_id', 'message_id', 'slot', 'expires_at', 'used_at']);
     expect(await cols('tip_counters')).toEqual(['year', 'last_no']);
     const members = (await db().prepare('PRAGMA table_info(tip_members)').all<{ name: string; notnull: number }>()).results;
     expect(members.filter(c => c.notnull).map(c => c.name)).toEqual(expect.arrayContaining(['display_name', 'display_role']));
   });
 
-  it('re-enrolment may reuse a username only while the older row is inactive', async () => {
+  it('a username has at most one active and one pending row (re-enrolment waits beside the active one)', async () => {
     const add = (id: string, username: string, status: string) =>
       db().prepare("INSERT INTO tip_members (id, username, display_name, display_role, role, status) VALUES (?, ?, 'A. Member', 'Chair', 'ethics', ?)")
         .bind(id, username, status).run();
     await add('m1', 'chair', 'inactive');
     await add('m2', 'chair', 'active');
-    await expect(add('m3', 'Chair', 'pending')).rejects.toThrow(/UNIQUE/);
-    await add('m4', 'other', 'invited');
-    await expect(add('m5', 'OTHER', 'active')).rejects.toThrow(/UNIQUE/);
+    await add('m3', 'Chair', 'pending');
+    await expect(add('m4', 'CHAIR', 'active')).rejects.toThrow(/UNIQUE/);
+    await expect(add('m5', 'chair', 'invited')).rejects.toThrow(/UNIQUE/);
+    await add('m6', 'chair', 'inactive');
   });
 
   it('tip_reporter_keys requires the wrapped key, both salts and the auth hash', async () => {
