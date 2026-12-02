@@ -7,7 +7,7 @@ import { drawQuiz, presentDraw } from './draw';
 import { findOpenSession, findOnlineSession, isMonthSession } from './sessions';
 import { isEmail, attemptLimit, jsonObject } from './validate';
 import { verifyTurnstile } from '../turnstile';
-import { submit, currentState } from './submit';
+import { submit, currentState, advanceAttempt } from './submit';
 import { admin } from './admin';
 import { findApplication, normalizeMobile } from '../membership/applications';
 import { QUESTION_SECONDS, type Step } from './flow';
@@ -36,7 +36,7 @@ pmes.post('*', async (c, next) => {
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 const hexId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 
-type StartBody = { code: string; idType: string; idNumber: string; fullName: string; mobile: string; email: string; consent: unknown; turnstile: string };
+type StartBody = { code: string; idType: string; idNumber: string; fullName: string; mobile: string; email: string; consent: unknown; turnstile: string; attemptId: string };
 
 pmes.post('/start', async c => {
   const raw = await jsonObject(c);
@@ -49,6 +49,7 @@ pmes.post('/start', async c => {
     email: str(raw.email).toLowerCase(),
     consent: raw.consent,
     turnstile: str(raw.turnstile),
+    attemptId: str(raw.attemptId),
   };
   if (!b.code || !b.idNumber || !b.mobile || !b.turnstile || !['application', 'member'].includes(b.idType))
     return c.json({ error: 'missing-fields' }, 400);
@@ -98,13 +99,19 @@ pmes.post('/start', async c => {
     WHERE session_id = ? AND id_type = ? AND id_number = ? AND status IN ('started', 'submitting')
     ORDER BY attempt_no DESC LIMIT 1`)
     .bind(session.id, b.idType, b.idNumber).first<Live>();
-  // A member number is self-declared, so only the starter (same mobile and email) may continue a live attempt.
-  const continueOwn = async (live: Live) =>
-    live.mobile === b.mobile && live.email === b.email
-      ? c.json({ ...await currentState(c, live.id), attemptNo: live.attempt_no })
-      : c.json({ error: 'attempt-in-progress' }, 409);
+  // Identity details are not the session (security audit 2026-11-12, Website #1): only the holder of the
+  // attempt id may see a live attempt, and a member number is self-declared, so the starter's mobile and
+  // email must match too. Anyone else only advances the server clock; null means it has just finalized.
+  const continueOwn = async (live: Live): Promise<Response | null> => {
+    if (b.attemptId === live.id && live.mobile === b.mobile && live.email === b.email)
+      return c.json({ ...await currentState(c, live.id), attemptNo: live.attempt_no });
+    return (await advanceAttempt(c, live.id)) ? c.json({ error: 'attempt-in-progress' }, 409) : null;
+  };
   const live = await liveAttempt();
-  if (live) return continueOwn(live);
+  if (live) {
+    const own = await continueOwn(live);
+    if (own) return own;
+  }
   const prior = await db
     .prepare('SELECT COUNT(*) AS n, MAX(passed) AS passed FROM pmes_attempts WHERE session_id = ? AND id_type = ? AND id_number = ?')
     .bind(session.id, b.idType, b.idNumber)
@@ -137,15 +144,13 @@ pmes.post('/start', async c => {
       .run();
     if (!inserted.meta.changes) {
       const winner = await liveAttempt();
-      if (winner) return continueOwn(winner);
-      return c.json({ error: 'attempt-in-progress' }, 409);
+      return (winner && await continueOwn(winner)) || c.json({ error: 'attempt-in-progress' }, 409);
     }
   } catch (err) {
     // Two concurrent starts for one identity both computed attempt_no N; the loser hits the UNIQUE constraint.
     if (/UNIQUE/.test(String((err as Error).message))) {
       const winner = await liveAttempt();
-      if (winner) return continueOwn(winner);
-      return c.json({ error: 'attempts-exhausted' }, 409);
+      return (winner && await continueOwn(winner)) || c.json({ error: 'attempts-exhausted' }, 409);
     }
     throw err;
   }

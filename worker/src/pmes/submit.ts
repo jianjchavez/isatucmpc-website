@@ -142,6 +142,12 @@ export async function currentState(c: PmesContext, id: string, answer?: Answer):
   }
 }
 
+/**
+ * Run the same clock advance (and finalization, with its certificate and emails) as /resume, but report
+ * only whether the attempt is still live. For callers that do not hold the attempt capability.
+ */
+export const advanceAttempt = async (c: PmesContext, id: string): Promise<boolean> => 'question' in await currentState(c, id);
+
 for (const path of ['/answer', '/resume'] as const) {
   submit.post(path, async c => {
     const raw = await c.req.json<Record<string, unknown>>().catch(() => null);

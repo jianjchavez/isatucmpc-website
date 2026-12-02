@@ -205,7 +205,7 @@ const label = 'block text-xs font-display font-bold text-navy uppercase tracking
         : { ...common, idType: 'member', fullName: String(fd.get('fullName')).trim(), email: String(fd.get('email')).trim() };
       const response = await post<QuizResponse | CheckIn>('/api/pmes/start', body);
       if ('checkedIn' in response) { showCheckIn(response); return; }
-      // A live attempt that ran out of time comes back from /start as its result.
+      // /start returns a new attempt here; a live one is only continued with its saved id via /resume.
       if (isStep(response)) sessionStorage.setItem(STORE, response.attemptId);
       showResponse(response);
     } catch (err) {
