@@ -3,6 +3,7 @@ import { env } from 'cloudflare:test';
 import worker from '../../src/index';
 import { issueApplicationNo } from '../../src/membership/applications';
 import { createSession } from '../../src/pmes/sessions';
+import { loadBank } from '../../src/pmes/bank';
 
 const ORIGIN = 'https://isatucmpc.coop';
 const URL = 'https://forms.isatucmpc.coop/api/pmes/start';
@@ -90,10 +91,12 @@ describe('POST /api/pmes/start', () => {
     const no = await issueApplicationNo(db(), { fullName: 'Application Name', mobile: '09171234567', email: 'stored@example.com' }, '2026-10-26T00:00:00Z');
     expect(no).toBe('APP-2026-0001');
     const appBody = (over = {}) => okBody({ idType: 'application', idNumber: no, fullName: undefined, email: undefined, ...over });
+    let attemptId: string | undefined;
     for (const mobile of ['+63 917 123 4567', '0917 123 4567']) {
-      const res = await start(appBody({ mobile }));
+      const res = await start(appBody({ mobile, attemptId }));
       expect(res.status).toBe(200);
       const json = await res.json<any>();
+      attemptId = json.attemptId;
       expect(json.fullName).toBe('Application Name');
       expect(await db().prepare('SELECT full_name, mobile, email FROM pmes_attempts WHERE id = ?').bind(json.attemptId).first()).toEqual({ full_name: 'Application Name', mobile: '09171234567', email: 'stored@example.com' });
     }
@@ -110,14 +113,40 @@ describe('POST /api/pmes/start', () => {
     expect(json.secondsLeft).toBe(30);
   });
 
-  it('second start resumes the same attempt and advances elapsed questions', async () => {
+  // Security audit 2026-11-12 Website #1: identity details are not the session; the attemptId capability is.
+  it('second start with the attempt capability resumes the same attempt and advances elapsed questions', async () => {
     const first = await (await start(okBody())).json<any>();
     await db().prepare('UPDATE pmes_attempts SET served_at = ? WHERE id = ?')
       .bind(new Date(Date.now() - 36_000).toISOString(), first.attemptId).run();
-    const res = await start(okBody({ idNumber: ' A-1 ' }));
+    const res = await start(okBody({ idNumber: ' A-1 ', attemptId: first.attemptId }));
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ attemptId: first.attemptId, attemptNo: 1, question: { n: 2 } });
     expect(await db().prepare('SELECT COUNT(*) AS n FROM pmes_attempts').first()).toEqual({ n: 1 });
+  });
+
+  it('matching identity without the attempt capability gets 409 and no attempt state, but the clock advances', async () => {
+    const first = await (await start(okBody())).json<any>();
+    await db().prepare('UPDATE pmes_attempts SET served_at = ? WHERE id = ?')
+      .bind(new Date(Date.now() - 36_000).toISOString(), first.attemptId).run();
+    const res = await start(okBody());
+    expect(res.status).toBe(409);
+    const json = await res.json<any>();
+    expect(json).toEqual({ error: 'attempt-in-progress' });
+    expect(JSON.stringify(json)).not.toContain(first.attemptId);
+    expect(await db().prepare('SELECT status, current_n FROM pmes_attempts WHERE id = ?').bind(first.attemptId).first())
+      .toEqual({ status: 'started', current_n: 2 });
+    expect(await db().prepare('SELECT COUNT(*) AS n FROM pmes_attempts').first()).toEqual({ n: 1 });
+  });
+
+  it('a wrong attempt capability gets 409 and no attempt state', async () => {
+    const first = await (await start(okBody())).json<any>();
+    for (const attemptId of ['0'.repeat(32), first.attemptId.toUpperCase(), 42]) {
+      const res = await start(okBody({ attemptId }));
+      expect(res.status).toBe(409);
+      const json = await res.json<any>();
+      expect(json).toEqual({ error: 'attempt-in-progress' });
+      expect(JSON.stringify(json)).not.toContain(first.attemptId);
+    }
   });
 
   it('someone else with the same member number cannot take over a live attempt', async () => {
@@ -129,25 +158,76 @@ describe('POST /api/pmes/start', () => {
     expect(JSON.stringify(json)).not.toContain(first.attemptId);
   });
 
-  it('second start finalizes a fully expired live attempt instead of creating another', async () => {
+  it('without the capability, a fully elapsed live attempt is finalized and a new attempt starts; the old result is not returned', async () => {
     const first = await (await start(okBody())).json<any>();
     await db().prepare('UPDATE pmes_attempts SET served_at = ? WHERE id = ?')
       .bind(new Date(Date.now() - 606_000).toISOString(), first.attemptId).run();
     const res = await start(okBody());
     expect(res.status).toBe(200);
+    const json = await res.json<any>();
+    expect(json).toMatchObject({ attemptNo: 2, question: { n: 1 }, secondsLeft: 30 });
+    expect(json.attemptId).not.toBe(first.attemptId);
+    expect(json).not.toHaveProperty('score');
+    expect(json).not.toHaveProperty('passed');
+    expect(JSON.stringify(json)).not.toContain(first.attemptId);
+    expect(await db().prepare('SELECT status, score, passed FROM pmes_attempts WHERE id = ?').bind(first.attemptId).first())
+      .toEqual({ status: 'submitted', score: 0, passed: 0 });
+  });
+
+  it('with the capability, a fully elapsed live attempt returns its result', async () => {
+    const first = await (await start(okBody())).json<any>();
+    await db().prepare('UPDATE pmes_attempts SET served_at = ? WHERE id = ?')
+      .bind(new Date(Date.now() - 606_000).toISOString(), first.attemptId).run();
+    const res = await start(okBody({ attemptId: first.attemptId }));
+    expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ attemptNo: 1, score: 0, passed: false, retakesLeft: 2 });
     expect(await db().prepare('SELECT COUNT(*) AS n FROM pmes_attempts').first()).toEqual({ n: 1 });
   });
 
-  it('second start recovers a stale submitting attempt without creating another', async () => {
+  it('without the capability, an elapsed passing attempt is finalized with its certificate but the caller gets only already-passed', async () => {
+    const first = await (await start(okBody())).json<any>();
+    const row = await db().prepare('SELECT draw_json FROM pmes_attempts WHERE id = ?').bind(first.attemptId).first<{ draw_json: string }>();
+    const byId = new Map(loadBank('approved').questions.map(q => [q.id, q]));
+    const answers = (JSON.parse(row!.draw_json) as { id: string; optionOrder: number[] }[])
+      .map((item, i) => (i < 19 ? item.optionOrder.indexOf(byId.get(item.id)!.answer) : null));
+    await db().prepare('UPDATE pmes_attempts SET answers_json = ?, current_n = 20, served_at = ? WHERE id = ?')
+      .bind(JSON.stringify(answers), new Date(Date.now() - 36_000).toISOString(), first.attemptId).run();
+    const res = await start(okBody());
+    expect(res.status).toBe(409);
+    const json = await res.json<any>();
+    expect(json).toEqual({ error: 'already-passed' });
+    const cert = await db().prepare('SELECT no, key FROM pmes_certificates WHERE attempt_id = ?').bind(first.attemptId).first<{ no: string; key: string }>();
+    expect(cert).not.toBeNull();
+    expect(JSON.stringify(json)).not.toContain(cert!.key);
+    expect(await db().prepare('SELECT status, passed FROM pmes_attempts WHERE id = ?').bind(first.attemptId).first())
+      .toEqual({ status: 'submitted', passed: 1 });
+  });
+
+  it('without the capability, an elapsed last attempt is finalized and the caller gets attempts-exhausted', async () => {
+    for (let i = 0; i < 2; i++) {
+      expect((await start(okBody())).status).toBe(200);
+      await db().prepare("UPDATE pmes_attempts SET status = 'submitted', passed = 0").run();
+    }
+    const third = await (await start(okBody())).json<any>();
+    await db().prepare('UPDATE pmes_attempts SET served_at = ? WHERE id = ?')
+      .bind(new Date(Date.now() - 606_000).toISOString(), third.attemptId).run();
+    const res = await start(okBody());
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'attempts-exhausted' });
+    expect(await db().prepare('SELECT status FROM pmes_attempts WHERE id = ?').bind(third.attemptId).first()).toEqual({ status: 'submitted' });
+  });
+
+  it('without the capability, a stale submitting attempt is recovered and a new attempt starts', async () => {
     const first = await (await start(okBody())).json<any>();
     await db().prepare(`UPDATE pmes_attempts SET status = 'submitting', current_n = 21,
       score = 0, passed = 0, submitted_at = ? WHERE id = ?`)
       .bind(new Date(Date.now() - 31_000).toISOString(), first.attemptId).run();
     const res = await start(okBody());
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ attemptNo: 1, score: 0, passed: false });
-    expect(await db().prepare('SELECT COUNT(*) AS n FROM pmes_attempts').first()).toEqual({ n: 1 });
+    const json = await res.json<any>();
+    expect(json).toMatchObject({ attemptNo: 2, question: { n: 1 } });
+    expect(json).not.toHaveProperty('score');
+    expect(await db().prepare('SELECT status FROM pmes_attempts WHERE id = ?').bind(first.attemptId).first()).toEqual({ status: 'submitted' });
   });
 
   it('already-passed after a passed attempt', async () => {
@@ -208,7 +288,7 @@ describe('POST /api/pmes/start', () => {
     expect(res.status).toBe(429);
   });
 
-  it('resumes the winner when a concurrent start takes the next attempt_no between the count and the INSERT', async () => {
+  it('refuses (no attempt state) when a concurrent start takes the next attempt_no between the count and the INSERT', async () => {
     const first = await (await start(okBody())).json<any>();
     await db().prepare("UPDATE pmes_attempts SET status = 'submitted', passed = 0 WHERE id = ?").bind(first.attemptId).run();
     // Race: after start has counted 1 attempt, a rival start lands attempt_no 2 just before this INSERT runs.
@@ -238,8 +318,8 @@ describe('POST /api/pmes/start', () => {
             },
     });
     const res = await start(okBody(), testEnv({ PMES_DB: racedDb }));
-    expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ attemptId: 'race', attemptNo: 2, question: { n: 1 } });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'attempt-in-progress' });
     expect((await db().prepare('SELECT COUNT(*) AS n FROM pmes_attempts').first<any>()).n).toBe(2);
   });
 

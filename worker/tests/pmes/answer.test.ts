@@ -239,7 +239,7 @@ describe('POST /api/pmes/answer', () => {
     const row = await attemptRow(attemptId);
     expect(row.current_n).toBe(2);
     expect(JSON.parse(row.answers_json)).toEqual(Array(20).fill(null));
-    expect(await start()).toMatchObject({ attemptId, attemptNo: 1 });
+    expect(await (await post('/resume', { attemptId })).json()).toMatchObject({ attemptId, question: { n: 2 } });
   });
 
   it.each([[180_000, 6, 0], [186_000, 7, 24]])('resume after %i ms shows question %i with %i seconds left', async (elapsed, n, secondsLeft) => {
