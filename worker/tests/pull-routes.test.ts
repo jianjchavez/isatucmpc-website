@@ -177,7 +177,7 @@ it('runs retention through the exported scheduled handler even with the pull swi
   const expired = await seed(89);
   const fresh = await seed(88);
   const controller = { scheduledTime: Date.parse(NOW), cron: '0 18 * * *', noRetry() {} } as ScheduledController;
-  await worker.scheduled(controller, bindings({ WEBSITE_APP_PULL: 'off' }), {} as ExecutionContext);
+  await worker.scheduled(controller, bindings({ WEBSITE_APP_PULL: 'off', PMES_SELF_PACED: 'off' }), {} as ExecutionContext);
   expect(await getApplicationPayload(db, expired)).toBeNull();
   expect(await getApplicationPayload(db, fresh)).not.toBeNull();
 });

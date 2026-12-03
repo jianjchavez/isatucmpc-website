@@ -3,7 +3,8 @@ import { cors } from 'hono/cors';
 import { resend, escapeHtml, type ResendMessage } from './resend';
 import { buildOfficePacket, parseApplicant, toBase64, validSubscription, type Authority } from './membership/office-packet';
 import { ageOn, monthlyDeduction } from './membership/deduction';
-import { selfPaced } from './pmes/env';
+import { selfPaced, type PmesEnv } from './pmes/env';
+import { ensureOnlineMonth } from './pmes/monthly';
 import { issueApplicationNo, normalizeMobile } from './membership/applications';
 import { parseApplicationRecord } from './membership/record';
 import { pullRoutes } from './membership/pull-routes';
@@ -188,13 +189,23 @@ async function scheduled(controller: ScheduledController, env: Env, _ctx: Execut
     }
     return;
   }
+  let retentionFailed = false;
   try {
     // Retention continues while pulls are disabled; turning off access must not retain PII.
     await purgeExpiredPayloads(env.PMES_DB, new Date(controller.scheduledTime).toISOString());
   } catch {
-    // Preserve failure reporting/retries without propagating bound data from D1 errors.
-    throw new Error('retention-failed');
+    retentionFailed = true;
   }
+  let monthFailed = false;
+  try {
+    // 02:00 Manila: open this month's online PMES session if no one has, and email its code to the coop.
+    await ensureOnlineMonth(env as PmesEnv, new Date(controller.scheduledTime));
+  } catch {
+    monthFailed = true;
+  }
+  // Preserve failure reporting/retries without propagating bound data from D1 errors.
+  if (retentionFailed) throw new Error('retention-failed');
+  if (monthFailed) throw new Error('online-month-failed');
 }
 
 export default { fetch: app.fetch, scheduled };
