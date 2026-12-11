@@ -6,7 +6,8 @@ import { ageOn, monthlyDeduction } from './membership/deduction';
 import { selfPaced, type PmesEnv } from './pmes/env';
 import { ensureOnlineMonth } from './pmes/monthly';
 import { issueApplicationNo, normalizeMobile } from './membership/applications';
-import { parseApplicationRecord } from './membership/record';
+import { parseApplicationRecord, type WebsiteApplicationRecordInput } from './membership/record';
+import { buildApplicationPdf } from './membership/application-pdf';
 import { pullRoutes } from './membership/pull-routes';
 import { purgeExpiredPayloads } from './membership/retention';
 import { verifyTurnstile } from './turnstile';
@@ -114,6 +115,11 @@ app.post('/api/submit', async c => {
       }
     : undefined;
   const office = source === 'membership' ? await officePacket(record ? JSON.stringify(record) : body.applicant, applicationNo!, authority) : null;
+  const form = record ? await applicationForm(record, applicationNo!, today) : null;
+  if (office && form) {
+    office.note = form.note + office.note;
+    office.attachments = [...(form.attachments ?? []), ...(office.attachments ?? [])];
+  }
   const online = record?.pmesMode === 'online' && selfPaced(c.env);
   const pmesNote = !applicationNo ? ''
     : online
@@ -149,6 +155,22 @@ app.post('/api/submit', async c => {
 
   return c.json(applicationNo ? { ok: true, applicationNo } : { ok: true });
 });
+
+// The coop's copy of the application form + Subscription Agreement. A failure here never blocks the email.
+async function applicationForm(record: WebsiteApplicationRecordInput, applicationNo: string, today: string): Promise<{ note: string; attachments?: ResendMessage['attachments'] }> {
+  const failed = { note: "<p><strong>Application form not attached</strong> (it could not be generated). The applicant's details are in the message below.</p>" };
+  try {
+    const bytes = await buildApplicationPdf(record, applicationNo, today);
+    if (!bytes) return failed;
+    const safe = [record.lastName, record.firstName].join('_').replace(/[^a-zA-Z0-9_-]/g, '') || 'applicant';
+    return {
+      note: '<p><strong>Application form attached:</strong> the same 2-page form the applicant downloaded (application + Subscription Agreement), without the photo. Compare it with the signed printout they bring.</p>',
+      attachments: [{ filename: `ISATUCMPC_${record.membershipType}_Application_${safe}.pdf`, content: toBase64(bytes) }],
+    };
+  } catch {
+    return failed;
+  }
+}
 
 // Office pages for a membership application. A failure here never blocks the notification email.
 async function officePacket(raw: unknown, applicationNo: string, authority?: Authority): Promise<{ note: string; attachments?: ResendMessage['attachments'] }> {

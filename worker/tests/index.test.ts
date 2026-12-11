@@ -133,6 +133,25 @@ describe('structured membership submissions', () => {
     // ISAT U regular fixture: the coop copy names the Authority to Deduct.
     expect(JSON.stringify(sent.find(m => m.to[0] !== 'fixture@example.com'))).toContain('Authority to Deduct');
   });
+  it.each(['Regular', 'Associate'])('the coop email carries the %s application form (2 pages) before the office packet', async membershipType => {
+    const sent: Array<{ to: string[]; html: string; attachments?: Array<{ filename: string; content: string }> }> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (String(input instanceof Request ? input.url : input).includes('turnstile')) return Response.json({ success: true });
+      sent.push(JSON.parse(String(init?.body)));
+      return Response.json({ id: 'fixture-email' });
+    });
+    const res = await submitRecord(JSON.stringify({ ...applicantFixture(), membershipType }), 'off');
+    expect(res.status).toBe(200);
+    const toCoop = sent.find(m => m.to[0] !== 'fixture@example.com')!;
+    expect(toCoop.html).toContain('Application form attached');
+    expect(toCoop.attachments!.map(a => a.filename)).toEqual([
+      `ISATUCMPC_${membershipType}_Application_Applicant_Fixture.pdf`,
+      'ISATUCMPC_Office_Packet_Applicant_Fixture.pdf',
+    ]);
+    const form = await PDFDocument.load(Uint8Array.from(atob(toCoop.attachments![0].content), ch => ch.charCodeAt(0)));
+    expect(form.getPageCount()).toBe(2);
+    expect(sent.find(m => m.to[0] === 'fixture@example.com')!.attachments).toBeUndefined();
+  });
   it.each(['on', 'off', undefined, 'ON'])('stores only with exact on switch: %s', async flag => {
     externalCalls();
     const res = await submitRecord(JSON.stringify({ ...applicantFixture(), version: 99, applicationNo: 'forged', submittedAt: 'forged' }), flag);
