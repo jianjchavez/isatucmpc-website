@@ -278,28 +278,35 @@ function drawCheckmark(
 }
 
 // Right-aligned to the letterhead's right margin, in the gap under the header rule.
-function drawApplicationNo(page: ReturnType<PDFDocumentType['getPage']>, font: PDFFont, no: string | undefined, top: number, oneLineNote = false) {
+function drawApplicationNo(page: ReturnType<PDFDocumentType['getPage']>, font: PDFFont, no: string | undefined, top: number, withNote = true) {
   if (!no) return;
   const text = `APPLICATION NO. ${no}`;
   drawText(page, font, text, { x: 559 - font.widthOfTextAtSize(text, 9), top, size: 9 });
-  const note = ['Use this number with your mobile no.', 'for the PMES quiz: isatucmpc.coop/pmes'];
-  (oneLineNote ? [note.join(' ')] : note).forEach((line, i) =>
+  if (!withNote) return;
+  ['Use this number with your mobile no.', 'for the PMES quiz: isatucmpc.coop/pmes'].forEach((line, i) =>
     drawText(page, font, line, { x: 559 - font.widthOfTextAtSize(line, 7), top: top + 10 + i * 8, size: 7 }));
 }
+
+/** Returns a template's bytes by file name (e.g. "Regular_Application_Form.pdf"). */
+export type TemplateLoader = (file: string) => Promise<Uint8Array>;
+
+// Browser default: the templates served from /forms/. The Worker passes its bundled copies
+// so the coop's email carries the same filled form (worker/src/membership/application-pdf.ts).
+const fetchTemplate: TemplateLoader = async file => {
+  const res = await fetch(`/forms/${file}`);
+  if (!res.ok) throw new Error(`Failed to load template PDF (${res.status})`);
+  return new Uint8Array(await res.arrayBuffer());
+};
 
 export async function fillApplicationPdf(
   variant: 'Regular' | 'Associate',
   data: PdfFieldData,
+  load: TemplateLoader = fetchTemplate,
 ): Promise<Uint8Array> {
   // Lazy-import pdf-lib so it doesn't bloat the initial page bundle.
   const { PDFDocument, StandardFonts } = await import('pdf-lib');
 
-  const url = `/forms/${variant}_Application_Form.pdf`;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`Failed to load template PDF (${res.status})`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-
-  const pdf = await PDFDocument.load(bytes);
+  const pdf = await PDFDocument.load(await load(`${variant}_Application_Form.pdf`));
   const page = pdf.getPage(0);
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   drawApplicationNo(page, font, data.applicationNo, 96);
@@ -400,7 +407,7 @@ export async function fillApplicationPdf(
     font,
   });
 
-  await addSubscriptionAgreement(pdf, font, data, printedFull);
+  await addSubscriptionAgreement(pdf, font, data, printedFull, load);
 
   return await pdf.save();
 }
@@ -418,14 +425,12 @@ function drawField(page: ReturnType<PDFDocumentType['getPage']>, font: PDFFont, 
 }
 
 // Page 2 of the applicant's copy: the Membership Subscription Agreement.
-async function addSubscriptionAgreement(pdf: PDFDocumentType, font: PDFFont, data: PdfFieldData, name: string) {
-  const res = await fetch('/forms/Subscription_Agreement.pdf');
-  if (!res.ok) throw new Error(`Failed to load template PDF (${res.status})`);
+async function addSubscriptionAgreement(pdf: PDFDocumentType, font: PDFFont, data: PdfFieldData, name: string, load: TemplateLoader) {
   const { PDFDocument } = await import('pdf-lib');
-  const template = await PDFDocument.load(new Uint8Array(await res.arrayBuffer()));
+  const template = await PDFDocument.load(await load('Subscription_Agreement.pdf'));
   const [page] = await pdf.copyPages(template, [0]);
   pdf.addPage(page);
-  drawApplicationNo(page, font, data.applicationNo, 146, true); // two lines would cross the DATE rule
+  drawApplicationNo(page, font, data.applicationNo, 146, false); // page 1 has the note; here it would overprint the date
 
   const shares = data.sharesSubscribed ?? 0;
   const years = data.yearsToPay ?? 0;

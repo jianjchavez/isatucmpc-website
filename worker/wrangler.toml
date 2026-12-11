@@ -8,6 +8,11 @@ type = "Data"
 globs = ["**/*.pdf"]
 fallthrough = true
 
+# src/lib/pdf-fill.ts (the application form, shared with the site) must use this Worker's
+# pdf-lib, not the site's copy, or the bundle carries pdf-lib twice.
+[alias]
+"pdf-lib" = "./node_modules/pdf-lib"
+
 [vars]
 WEBSITE_APP_PULL = "on"   # live since 2026-11-12 (Website #52)
 # Comma-separated list of allowed Origin headers. Includes pages.dev for
