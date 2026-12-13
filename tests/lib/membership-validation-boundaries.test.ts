@@ -9,7 +9,7 @@ const fields: Record<string, string> = {
 function applicant(patch: Record<string, string> = {}) {
   const values = { ...fields, ...patch };
   const read = (key: string) => values[key] ?? '';
-  return buildApplicantRecord(read, read, { isatuEmployee: false, consent: true, shares: 50, years: 1 });
+  return buildApplicantRecord(read, read, { isatuEmployee: false, consent: true, shares: 500, years: 2 });
 }
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 
@@ -22,11 +22,10 @@ describe('membership client and worker boundary', () => {
     expect(isAdultApplicant('2008-02-29', new Date(2026, 1, 28))).toBe(false);
     expect(isAdultApplicant('2008-02-29', new Date(2026, 2, 1))).toBe(true);
   });
-  it('omits deductions for fully paid shares after welfare eligibility and for incomplete inputs', () => {
-    const input = { isatuEmployee: true, shares: 50, years: 3, dateOfBirth: '1970-11-21' };
-    expect(deductionLine(input, '2026-11-21')).toBe('');
-    expect(deductionLine({ ...input, shares: 51 }, '2026-11-21')).toBe('PHP 1.39 capital share a month for 36 months');
-    for (const patch of [{ isatuEmployee: false }, { shares: 49 }, { years: 0 }, { dateOfBirth: '' }]) {
+  it('omits welfare after eligibility and the whole line for incomplete inputs', () => {
+    const input = { isatuEmployee: true, shares: 500, years: 3, dateOfBirth: '1970-11-21' };
+    expect(deductionLine(input, '2026-11-21')).toBe('PHP 625.00 capital share a month for 36 months');
+    for (const patch of [{ isatuEmployee: false }, { shares: 499 }, { years: 1 }, { dateOfBirth: '' }]) {
       expect(deductionLine({ ...input, ...patch }, '2026-11-21')).toBe('');
     }
   });

@@ -1,7 +1,8 @@
 // The coop's copy of the applicant's 2-page download (application form + Subscription
 // Agreement), filled by the same code the browser uses (src/lib/pdf-fill.ts) and attached
-// to the coop's notification email. The photo never leaves the browser, so the 2 × 2 box
-// stays empty here; the applicant's signed printout carries it.
+// to the coop's notification email. The photo is not drawn here, so the 2 × 2 box stays
+// empty; the applicant's signed printout carries it (and, only while APPLICATION_PHOTO_UPLOAD
+// is on, the stored record carries it for MemberFolio).
 import { fillApplicationPdf } from '../../../src/lib/pdf-fill';
 import { EMPLOYMENT_STATUSES } from '../../../src/lib/membership-record';
 import { ageOn } from '../../../src/lib/subscription';
