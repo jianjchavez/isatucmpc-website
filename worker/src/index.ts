@@ -6,7 +6,7 @@ import { ageOn, monthlyDeduction } from './membership/deduction';
 import { selfPaced, type PmesEnv } from './pmes/env';
 import { ensureOnlineMonth } from './pmes/monthly';
 import { issueApplicationNo, normalizeMobile } from './membership/applications';
-import { parseApplicationRecord, type WebsiteApplicationRecordInput } from './membership/record';
+import { parseApplicantPhoto, parseApplicationRecord, type WebsiteApplicationRecordInput } from './membership/record';
 import { buildApplicationPdf } from './membership/application-pdf';
 import { pullRoutes } from './membership/pull-routes';
 import { purgeExpiredPayloads } from './membership/retention';
@@ -23,6 +23,8 @@ export type Env = {
   TURNSTILE_SECRET: string;
   PMES_DB: D1Database;
   WEBSITE_APP_PULL?: string;
+  /** "on" stores the applicant photo inside the stored application (DPO approval first). */
+  APPLICATION_PHOTO_UPLOAD?: string;
   PMES_SELF_PACED?: string;
   WEBSITE_APP_PULL_SECRET?: string;
   MF_PULL_RL: { limit(opts: { key: string }): Promise<{ success: boolean }> };
@@ -94,10 +96,12 @@ app.post('/api/submit', async c => {
 
   let applicationNo: string | null = null;
   if (source === 'membership') {
+    // The photo lives inside the stored payload, so MemberFolio's acknowledgement and retention delete it too.
+    const photo = c.env.APPLICATION_PHOTO_UPLOAD === 'on' ? parseApplicantPhoto(body.photo) : undefined;
     try {
       applicationNo = await issueApplicationNo(c.env.PMES_DB, {
         fullName: name, mobile, email,
-      }, new Date().toISOString(), c.env.WEBSITE_APP_PULL === 'on' && record ? record : undefined);
+      }, new Date().toISOString(), c.env.WEBSITE_APP_PULL === 'on' && record ? { ...record, ...(photo ? { photoJpegBase64: photo } : {}) } : undefined);
     } catch {
       // D1 errors may contain bound data. Do not pass them to Hono's default logger.
       return c.json({ error: 'storage-failed' }, 503);

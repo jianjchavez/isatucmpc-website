@@ -30,6 +30,8 @@ export type WebsiteApplicationRecord = {
   notes: string;
   shares: number; years: number;
   privacyConsent: boolean;
+  /** Applicant photo, base64 JPEG; stored only when APPLICATION_PHOTO_UPLOAD is "on". */
+  photoJpegBase64?: string;
 };
 export type WebsiteApplicationRecordInput = Omit<WebsiteApplicationRecord, 'version' | 'applicationNo' | 'submittedAt'>;
 
@@ -69,6 +71,17 @@ function whole(value: unknown, min: number): number {
 function person(value: unknown): Person {
   const p = object(value);
   return { name: text(p.name), dateOfBirth: date(p.dateOfBirth), contact: text(p.contact) };
+}
+
+export const PHOTO_MAX_BYTES = 200 * 1024;
+
+/** A base64 JPEG (no data: prefix) of 200 KB or less, or undefined. A bad photo is dropped, never the application. */
+export function parseApplicantPhoto(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || raw.length > Math.ceil(PHOTO_MAX_BYTES / 3) * 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) return undefined;
+  let bytes: string;
+  try { bytes = atob(raw); } catch { return undefined; }
+  const jpeg = bytes.charCodeAt(0) === 0xff && bytes.charCodeAt(1) === 0xd8 && bytes.charCodeAt(2) === 0xff;
+  return jpeg && bytes.length <= PHOTO_MAX_BYTES ? raw : undefined;
 }
 
 /** Strict public input boundary. Returns only contract fields; errors never include input. */

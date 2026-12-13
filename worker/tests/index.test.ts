@@ -104,12 +104,12 @@ describe('structured membership submissions', () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  function submitRecord(raw: unknown, flag?: string, extra = {}, selfPacedFlag?: string) {
+  function submitRecord(raw: unknown, flag?: string, extra = {}, selfPacedFlag?: string, photoFlag?: string) {
     return worker.fetch(new Request('https://forms.isatucmpc.coop/api/submit', {
       method: 'POST', headers: { origin: env.SITE_ORIGIN.split(',')[0], 'content-type': 'application/json' },
       body: JSON.stringify({ name: 'Fixture Applicant', email: 'fixture@example.com', message: 'Fixture application',
         shares: '500', years: '3', 'cf-turnstile-response': 'token', 'form-source': 'membership', applicant: raw, ...extra }),
-    }), { ...env, PMES_DB: testEnv.PMES_DB, WEBSITE_APP_PULL: flag, PMES_SELF_PACED: selfPacedFlag }, {} as any);
+    }), { ...env, PMES_DB: testEnv.PMES_DB, WEBSITE_APP_PULL: flag, PMES_SELF_PACED: selfPacedFlag, APPLICATION_PHOTO_UPLOAD: photoFlag }, {} as any);
   }
   function externalCalls() {
     return vi.spyOn(globalThis, 'fetch').mockImplementation(async input =>
@@ -255,5 +255,35 @@ describe('structured membership submissions', () => {
     }), { ...env, PUBLIC_RL: { limit } }, {} as any);
     expect(res.status).toBe(429);
     expect(limit).toHaveBeenCalledWith({ key: 'submit:203.0.113.31' });
+  });
+
+  const jpeg = (size = 16) => btoa('\xff\xd8\xff' + '\0'.repeat(size - 3));
+  async function storedPayload(res: Response) {
+    expect(res.status).toBe(200);
+    const { applicationNo } = await res.json() as { applicationNo: string };
+    return getApplicationPayload(testEnv.PMES_DB, applicationNo);
+  }
+  it.each(['on', 'off', undefined, 'ON'])('stores the applicant photo in the payload only with exact on photo switch: %s', async photoFlag => {
+    externalCalls();
+    const payload = await storedPayload(await submitRecord(JSON.stringify(applicantFixture()), 'on', { photo: jpeg() }, undefined, photoFlag));
+    expect(payload).toMatchObject({ ...applicantFixture(), version: 1 });
+    expect(payload?.photoJpegBase64).toBe(photoFlag === 'on' ? jpeg() : undefined);
+  });
+  it.each([
+    ['not a JPEG', btoa('\x89PNG\r\n\x1a\n')],
+    ['over 200 KB', jpeg(200 * 1024 + 1)],
+    ['a data: URL', `data:image/jpeg;base64,${jpeg()}`],
+    ['not base64', '/9j/@@@'],
+    ['not a string', 42],
+  ])('drops an invalid photo (%s) but keeps the application', async (_label, photo) => {
+    externalCalls();
+    const payload = await storedPayload(await submitRecord(JSON.stringify(applicantFixture()), 'on', { photo }, undefined, 'on'));
+    expect(payload).toMatchObject({ ...applicantFixture(), version: 1 });
+    expect(payload).not.toHaveProperty('photoJpegBase64');
+  });
+  it('keeps a photo of exactly 200 KB', async () => {
+    externalCalls();
+    const payload = await storedPayload(await submitRecord(JSON.stringify(applicantFixture()), 'on', { photo: jpeg(200 * 1024) }, undefined, 'on'));
+    expect(payload?.photoJpegBase64).toBe(jpeg(200 * 1024));
   });
 });

@@ -15,6 +15,9 @@ fallthrough = true
 
 [vars]
 WEBSITE_APP_PULL = "on"   # live since 2026-11-12 (Website #52)
+# "on" sends the applicant photo to MemberFolio inside the stored application. Keep "off" until the DPO
+# approves the privacy wording; flip together with APPLICATION_PHOTO_UPLOAD in src/data/membership-photo.ts.
+APPLICATION_PHOTO_UPLOAD = "off"
 # Comma-separated list of allowed Origin headers. Includes pages.dev for
 # pre-cutover (Task 27) and the custom domain for post-cutover.
 SITE_ORIGIN = "https://isatucmpc.coop,https://isatucmpc.pages.dev"

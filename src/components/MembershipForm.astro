@@ -2,6 +2,7 @@
 import Button from '~/components/Button.astro';
 import { MIN_SHARES, PAR_VALUE, PAID_WITH_APPLICATION, MEMBERSHIP_FEE, WELFARE_MONTHLY, MAX_YEARS, DEFAULT_YEARS, formatAmount } from '~/lib/subscription';
 import { PMES_SELF_PACED } from '~/data/pmes-online';
+import { APPLICATION_PHOTO_UPLOAD } from '~/data/membership-photo';
 import { VALID_ID_TYPES, EMPLOYMENT_STATUSES } from '~/lib/membership-record';
 
 /** staff: a walk-in's paper form typed in by the presenter (/pmes/admin/walk-in/); no Turnstile, no PDF. */
@@ -181,14 +182,18 @@ const EMPLOYMENT_CATS = ['Employed', 'Self-Employed', 'Retired', 'Unemployed', '
         <span class="block text-xs font-display font-bold text-navy uppercase tracking-wider mb-1">Your photo <span class="text-orange" aria-hidden="true">*</span></span>
         <ul class="text-xs text-slate mb-2 list-disc pl-4 space-y-0.5">
           <li>If possible, stand against a <strong>plain, light-colored background</strong>, like a white wall.</li>
-          <li>Take a <strong>new photo now</strong> with your phone camera: face the camera, no cap or sunglasses.</li>
-          <li>It goes in the 2 × 2 ID picture box of your printed form. Your photo stays on your phone and is not uploaded.</li>
+          <li>Take a <strong>new photo</strong> with your phone camera, or <strong>upload a recent photo</strong> (e.g. from your computer). Face the camera, no cap or sunglasses.</li>
+          {APPLICATION_PHOTO_UPLOAD
+            ? <li>It goes in the 2 × 2 ID picture box of your printed form. Your photo is also sent to the coop with your application and used as your member photo. The website deletes it once the coop loads your application, or after 90 days.</li>
+            : <li>It goes in the 2 × 2 ID picture box of your printed form. Your photo stays on your device and is not uploaded.</li>}
         </ul>
-        <div class="flex items-center gap-3">
+        <div class="flex flex-wrap items-center gap-3">
           <img id="mf-photo-preview" alt="Your photo" class="hidden w-20 h-20 object-cover rounded border-2 border-rule" />
           <button type="button" id="mf-photo-take" class="border-2 border-navy text-navy font-display font-bold text-sm rounded-md px-3 py-2">Take photo</button>
+          <button type="button" id="mf-photo-upload" class="border-2 border-navy text-navy font-display font-bold text-sm rounded-md px-3 py-2">Upload a photo</button>
           <button type="button" id="mf-photo-remove" class="hidden text-sm underline text-slate">Remove</button>
-          <input id="mf-photo" type="file" accept="image/*" capture="user" class="hidden" aria-label="Your photo" />
+          <input id="mf-photo" type="file" accept="image/*" capture="user" class="hidden" aria-label="Take your photo" />
+          <input id="mf-photo-file" type="file" accept="image/*" class="hidden" aria-label="Upload your photo" />
         </div>
       </div>}
     </div>
@@ -357,6 +362,7 @@ const EMPLOYMENT_CATS = ['Employed', 'Self-Employed', 'Retired', 'Unemployed', '
   import { fillApplicationPdf, triggerPdfDownload, type PdfFieldData } from '~/lib/pdf-fill';
   import { MIN_SHARES, PAR_VALUE, MAX_YEARS, DEFAULT_YEARS, formatAmount } from '~/lib/subscription';
   import { buildApplicantRecord, buildApplicantMessage, deductionLine, isAdultApplicant, EMPLOYMENT_STATUSES } from '~/lib/membership-record';
+  import { APPLICATION_PHOTO_UPLOAD } from '~/data/membership-photo';
 
   const COOLDOWN_KEY = 'mf-last-submit-ts';
   const COOLDOWN_MS = 60_000; // 1 minute
@@ -370,8 +376,10 @@ const EMPLOYMENT_CATS = ['Employed', 'Self-Employed', 'Retired', 'Unemployed', '
     const associate = document.getElementById('mf-associate-block');
     const regular = document.getElementById('mf-regular-block');
 
-    // Applicant photo: center-crop to the PDF photo box's shape, kept in memory only.
+    // Applicant photo (camera or upload): center-crop to the PDF photo box's shape, kept in memory
+    // and sent to the coop only when APPLICATION_PHOTO_UPLOAD is on.
     const photoInput = document.getElementById('mf-photo') as HTMLInputElement | null;
+    const photoFile = document.getElementById('mf-photo-file') as HTMLInputElement | null;
     const photoPreview = document.getElementById('mf-photo-preview') as HTMLImageElement | null;
     let photoJpeg: Uint8Array | undefined;
     const photoTake = document.getElementById('mf-photo-take');
@@ -379,14 +387,16 @@ const EMPLOYMENT_CATS = ['Employed', 'Self-Employed', 'Retired', 'Unemployed', '
     const clearPhoto = () => {
       photoJpeg = undefined;
       if (photoInput) photoInput.value = '';
+      if (photoFile) photoFile.value = '';
       if (photoPreview) { photoPreview.removeAttribute('src'); photoPreview.classList.add('hidden'); }
       if (photoTake) photoTake.textContent = 'Take photo';
       photoRemove?.classList.add('hidden');
     };
     photoTake?.addEventListener('click', () => photoInput?.click());
+    document.getElementById('mf-photo-upload')?.addEventListener('click', () => photoFile?.click());
     photoRemove?.addEventListener('click', clearPhoto);
-    photoInput?.addEventListener('change', async () => {
-      const file = photoInput.files?.[0];
+    const usePhoto = async (input: HTMLInputElement) => {
+      const file = input.files?.[0];
       if (!file) return; // retake cancelled: keep the current photo
       try {
         const img = await createImageBitmap(file, { imageOrientation: 'from-image' });
@@ -402,9 +412,10 @@ const EMPLOYMENT_CATS = ['Employed', 'Self-Employed', 'Retired', 'Unemployed', '
         photoRemove?.classList.remove('hidden');
       } catch {
         clearPhoto();
-        alert('That photo could not be read. Please take the photo again.');
+        alert('That photo could not be read. Please take or upload the photo again.');
       }
-    });
+    };
+    for (const input of [photoInput, photoFile]) input?.addEventListener('change', () => usePhoto(input));
     const isatuChk = document.getElementById('mf-isatu') as HTMLInputElement | null;
     const campusRow = document.getElementById('mf-campus-row');
     const recommender = document.getElementById('mf-recname') as HTMLInputElement | null;
@@ -599,7 +610,7 @@ const EMPLOYMENT_CATS = ['Employed', 'Self-Employed', 'Retired', 'Unemployed', '
             ? { el: form!.querySelector('[data-field="dob"]') as HTMLInputElement | null, text: 'Applicants must be at least 18 years old.' }
             // Owner 2026-11-28: the photo is required on the public form (it fills the 2 × 2 box).
             : !form!.dataset.staff && !photoJpeg
-              ? { el: photoTake as HTMLInputElement | null, text: 'Please take your photo (Take photo button, under Valid ID). It goes in the 2 × 2 ID picture box.' }
+              ? { el: photoTake as HTMLInputElement | null, text: 'Please add your photo (Take photo or Upload a photo, under Valid ID). It goes in the 2 × 2 ID picture box.' }
               : null;
       if (!problem) return;
       e.preventDefault();
@@ -689,6 +700,11 @@ const EMPLOYMENT_CATS = ['Employed', 'Self-Employed', 'Retired', 'Unemployed', '
         const formData = Object.fromEntries(new FormData(form!).entries());
         formData['cf-turnstile-response'] = formData['cf-turnstile-response'] || val('[name="cf-turnstile-response"]');
         if (!formData['cf-turnstile-response']) throw new Error('no-turnstile');
+        if (APPLICATION_PHOTO_UPLOAD && photoJpeg) {
+          let binary = '';
+          for (const byte of photoJpeg) binary += String.fromCharCode(byte);
+          formData.photo = btoa(binary);
+        }
         const response = await fetch(WORKER_URL, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
