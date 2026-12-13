@@ -63,7 +63,7 @@ it('missed items resolve shuffled answers, null answers, correct text and slide'
   ]);
 });
 
-it('an alsoCorrect option scores as correct (membership-04 accepts 50 paid and 25 paid)', () => {
+it('an alsoCorrect option scores as correct (membership-04 accepts 500 subscribed, 50 paid and the slide 30 answer)', () => {
   const q = bank.questions.find(x => x.id === 'membership-04')!;
   expect(q.alsoCorrect).toEqual([1]);
   const one = { items: [{ id: q.id, optionOrder: [0, 1, 2, 3] }] };
@@ -71,5 +71,5 @@ it('an alsoCorrect option scores as correct (membership-04 accepts 50 paid and 2
   expect(scoreAttempt(bank, one, [1], 1).score).toBe(1);
   const miss = scoreAttempt(bank, one, [0], 1);
   expect(miss.score).toBe(0);
-  expect(miss.missed[0].correctAnswer).toBe('50 subscribed, 50 paid or 50 subscribed, 25 paid');
+  expect(miss.missed[0].correctAnswer).toBe('500 subscribed, 50 paid or 50 subscribed, 25 paid');
 });

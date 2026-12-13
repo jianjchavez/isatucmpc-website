@@ -65,11 +65,11 @@ describe('membership applicant record', () => {
   });
 
   it('shows the monthly salary deduction for an ISAT U regular applicant', () => {
-    const message = buildApplicantMessage(read, checked, { isatuEmployee: true, consent: true, shares: 100, years: 2 });
-    expect(message).toMatch(/Salary deduction: PHP 104\.17 capital share \+ PHP 200\.00 Welfare Fund = PHP 304\.17 a month for 24 months/);
-    // The 50 shares paid at the office leave only the Welfare Fund to deduct.
-    const minimum = buildApplicantMessage(read, checked, { isatuEmployee: true, consent: true, shares: 50, years: 2 });
-    expect(minimum).toMatch(/Salary deduction: PHP 200\.00 Welfare Fund a month for 24 months/);
+    const message = buildApplicantMessage(read, checked, { isatuEmployee: true, consent: true, shares: 500, years: 2 });
+    // 500 subscribed less the 50 paid at the office: 450 shares over 24 months.
+    expect(message).toMatch(/Salary deduction: PHP 937\.50 capital share \+ PHP 200\.00 Welfare Fund = PHP 1,137\.50 a month for 24 months/);
+    const threeYears = buildApplicantMessage(read, checked, { isatuEmployee: true, consent: true, shares: 500, years: 3 });
+    expect(threeYears).toMatch(/Salary deduction: PHP 625\.00 capital share \+ PHP 200\.00 Welfare Fund = PHP 825\.00 a month for 36 months/);
   });
 
   it('clears previously filled Associate fields after switching to Regular', () => {

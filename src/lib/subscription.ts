@@ -1,12 +1,14 @@
 // Share subscription rules for the Membership Subscription Agreement.
 // The worker checks the same minimum (worker/src/membership/office-packet.ts).
 export const PAR_VALUE = 50; // PHP per share, as printed on the application form
-// Owner ruling 2026-11-17 (replaces 11-16's 25): subscribe at least 50 shares and pay at least
-// 50 at the office with the membership fee; shares above 50 are paid over time.
-export const MIN_SHARES = 50;
+// Owner ruling 2026-12-13 (replaces 11-17's 50): the Subscription Agreement is for at least 500 shares,
+// paid over at least 2 years. The 50 shares paid at the office with the membership fee (owner ruling
+// 2026-11-17) are the minimum initial paid-up capital, not the subscription.
+export const MIN_SHARES = 500;
 export const PAID_WITH_APPLICATION = 50;
 export const MEMBERSHIP_FEE = 500;
-// Owner ruling 2026-11-28: shares above the first 50 are paid over at most 3 years; a blank box means 2.
+// Owner rulings 2026-11-28 (at most 3 years; a blank box means 2) and 2026-12-13 (at least 2 years).
+export const MIN_YEARS = 2;
 export const MAX_YEARS = 3;
 export const DEFAULT_YEARS = 2;
 export const WELFARE_MONTHLY = 200; // Expanded Welfare Fund Policy, ages 18-55

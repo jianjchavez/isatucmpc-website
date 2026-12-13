@@ -62,6 +62,7 @@ function bool(value: unknown): boolean {
   if (typeof value !== 'boolean') throw new Error('invalid-applicant');
   return value;
 }
+// shares and years use office-packet.ts's MIN_SHARES (500) and MIN_YEARS (2), owner ruling 2026-12-13.
 function whole(value: unknown, min: number): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min) throw new Error('invalid-applicant');
   return value;
@@ -113,7 +114,7 @@ export function parseApplicationRecord(raw: unknown): WebsiteApplicationRecordIn
         return { fullName: text(b.fullName), dateOfBirth: date(b.dateOfBirth), relationship: text(b.relationship) };
       }),
       emergencyContact: { name: text(emergency.name), phone: text(emergency.phone), relationship: text(emergency.relationship) },
-      notes: text(v.notes, 1000), shares: whole(v.shares, 50), years: whole(v.years, 1), privacyConsent: bool(v.privacyConsent),
+      notes: text(v.notes, 1000), shares: whole(v.shares, 500), years: whole(v.years, 2), privacyConsent: bool(v.privacyConsent),
     };
   } catch {
     return null;
