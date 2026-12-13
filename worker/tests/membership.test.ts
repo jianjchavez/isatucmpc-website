@@ -59,12 +59,13 @@ async function clearApplications() {
 }
 
 describe('membership subscription rules', () => {
-  it('needs at least 50 whole shares and 1 to 3 years', () => {
-    expect(validSubscription('50', '3')).toBe(true);
+  it('needs at least 500 whole shares and 2 to 3 years (owner ruling 2026-12-13)', () => {
     expect(validSubscription('500', '2')).toBe(true);
-    expect(validSubscription('1200', '1')).toBe(true);
+    expect(validSubscription('1200', '3')).toBe(true);
+    expect(validSubscription('500', '1')).toBe(false);
     expect(validSubscription('500', '4')).toBe(false);
-    expect(validSubscription('49', '3')).toBe(false);
+    expect(validSubscription('499', '3')).toBe(false);
+    expect(validSubscription('50', '3')).toBe(false);
     expect(validSubscription('500.5', '3')).toBe(false);
     expect(validSubscription('500', '0')).toBe(false);
     expect(validSubscription(undefined, '3')).toBe(false);

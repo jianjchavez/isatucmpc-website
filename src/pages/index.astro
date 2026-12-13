@@ -20,9 +20,8 @@ const posts = (await getCollection('news', ({ data }) => !data.draft))
     <GradientOrb position="top-right" size="lg" intensity={0.28} />
     <div class="container-page py-20 md:py-28 relative">
       <div class="max-w-3xl">
-        <Eyebrow color="orange">Iloilo City · Since 1964</Eyebrow>
-        <h1 class="mt-5 text-4xl md:text-6xl text-white">Upod mo sa pag-uswag.</h1>
-        <p class="mt-3 text-xl md:text-2xl text-white/85 font-body font-light">Let's grow together — through savings, credit, and a cooperative built by its members, for the whole community.</p>
+        <h1 class="text-4xl md:text-6xl text-white">Serving members since 1964.</h1>
+        <p class="mt-3 text-xl md:text-2xl text-white/85 font-body font-light">Savings, credit and more, from a cooperative built by its members for the ISAT U family and the whole community.</p>
         <div class="mt-10 flex flex-wrap gap-3">
           <Button href="/membership" variant="primary" size="lg" showArrow>Apply to Join</Button>
           <Button href="/services" size="lg" className="!border-white/40 !text-white hover:!bg-white/10" variant="outline">I'm a member</Button>
@@ -36,7 +35,7 @@ const posts = (await getCollection('news', ({ data }) => !data.draft))
     <div class="container-page grid grid-cols-1 md:grid-cols-3 gap-8 py-12">
       {STATS.map(s => (
         <div>
-          <div class="font-display font-extrabold text-navy text-4xl md:text-5xl">{s.value}</div>
+          <div class="font-display font-extrabold text-navy text-4xl md:text-5xl tabular-nums" data-count={s.value}>{s.value}</div>
           <div class="text-xs font-display font-bold text-slate uppercase tracking-wider mt-1">{s.label}</div>
         </div>
       ))}
@@ -112,3 +111,31 @@ const posts = (await getCollection('news', ({ data }) => !data.draft))
     </div>
   </section>
 </PageLayout>
+
+<script>
+  // Count the stats up from 0 the first time they come into view. The final text is already in
+  // the page, so no-JS visitors and reduced-motion settings simply see the numbers.
+  const stats = document.querySelectorAll<HTMLElement>('[data-count]');
+  if (stats.length && !matchMedia('(prefers-reduced-motion: reduce)').matches && 'IntersectionObserver' in window) {
+    const run = (el: HTMLElement) => {
+      const m = el.dataset.count!.match(/^(.*?)([\d,]+)(.*)$/);
+      if (!m) return;
+      const [, before, digits, after] = m;
+      const target = Number(digits.replace(/,/g, ''));
+      const start = performance.now();
+      const step = (now: number) => {
+        const t = Math.min(1, (now - start) / 1400);
+        const eased = 1 - (1 - t) ** 3;
+        el.textContent = `${before}${Math.round(target * eased).toLocaleString('en-US')}${after}`;
+        if (t < 1) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    };
+    // Start at 0 so a stat below the fold does not show its final value and then jump back.
+    stats.forEach(el => { el.textContent = el.dataset.count!.replace(/[\d,]+/, '0'); });
+    const seen = new IntersectionObserver(entries => {
+      for (const e of entries) if (e.isIntersecting) { seen.unobserve(e.target); run(e.target as HTMLElement); }
+    }, { threshold: 0.5 });
+    stats.forEach(el => seen.observe(el));
+  }
+</script>

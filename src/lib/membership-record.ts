@@ -1,4 +1,4 @@
-import { MIN_SHARES, PAR_VALUE, ageOn, formatAmount, monthlyDeduction } from './subscription';
+import { MIN_SHARES, MIN_YEARS, PAR_VALUE, ageOn, formatAmount, monthlyDeduction } from './subscription';
 
 export const VALID_ID_TYPES = [
   { value: 'PhilID', label: 'Philippine Identification (PhilID)' },
@@ -111,7 +111,7 @@ export function buildApplicantRecord(read: Read, checked: Checked, flags: Flags)
 
 /** "PHP 104.17 capital share + PHP 200.00 Welfare Fund = PHP 304.17 a month for 24 months" for an ISAT U regular applicant. */
 export function deductionLine(r: Pick<ApplicantRecord, 'isatuEmployee' | 'shares' | 'years' | 'dateOfBirth'>, today = new Date().toLocaleDateString('en-CA')): string {
-  if (!r.isatuEmployee || !(r.shares >= MIN_SHARES) || !(r.years >= 1) || !/^\d{4}-\d{2}-\d{2}$/.test(r.dateOfBirth)) return '';
+  if (!r.isatuEmployee || !(r.shares >= MIN_SHARES) || !(r.years >= MIN_YEARS) || !/^\d{4}-\d{2}-\d{2}$/.test(r.dateOfBirth)) return '';
   const d = monthlyDeduction(r.shares, r.years, ageOn(r.dateOfBirth, today));
   // With only the 50 shares paid at the office there is no capital share left to deduct.
   const parts = [d.capital ? `PHP ${formatAmount(d.capital)} capital share` : '', d.welfare ? `PHP ${formatAmount(d.welfare)} Welfare Fund` : ''].filter(Boolean);
