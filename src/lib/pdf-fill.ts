@@ -55,7 +55,7 @@ export interface PdfFieldData {
   yearsToPay?: number;
   // Submitted
   dateAccomplished?: string;
-  // Applicant photo, already cropped to PHOTO_BOX's shape (JPEG bytes). Never leaves the browser.
+  // Applicant photo, already cropped to PHOTO_BOX's shape (JPEG bytes). Drawn only in the browser's download; sent to the coop only while APPLICATION_PHOTO_UPLOAD is on.
   photoJpeg?: Uint8Array;
 }
 
