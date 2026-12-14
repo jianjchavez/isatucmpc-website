@@ -48,7 +48,7 @@ const EMPLOYMENT_CATS = ['Employed', 'Self-Employed', 'Retired', 'Unemployed', '
           <label for="mf-office" class="block text-xs font-display font-bold text-navy uppercase tracking-wider mb-1">Office or college</label>
           <input id="mf-office" data-field="office" type="text" maxlength="200" class="w-full border-2 border-rule focus:border-navy rounded-md px-3 py-2 text-sm" />
         </div>
-        <p class="text-xs text-slate mt-2">You will sign an Authority to Deduct from Salary at the office: any shares you subscribe above {PAID_WITH_APPLICATION} and, ages 18 to 55, the Welfare Fund (PHP {formatAmount(WELFARE_MONTHLY)} a month) are deducted from your ISAT U salary.</p>
+        <p class="text-xs text-slate mt-2">You may pay by ISAT U salary deduction or at the office: any shares you subscribe above {PAID_WITH_APPLICATION} and, ages 18 to 55, the Welfare Fund (PHP {formatAmount(WELFARE_MONTHLY)} a month). If you choose salary deduction, you will sign an Authority to Deduct from Salary at the office.</p>
         <p id="mf-deduction" class="text-sm text-navy font-semibold mt-1" aria-live="polite"></p>
       </div>
     </div>
@@ -581,7 +581,7 @@ const EMPLOYMENT_CATS = ['Employed', 'Self-Employed', 'Retired', 'Unemployed', '
       const line = deductionLine({
         isatuEmployee: !!isatuChk?.checked, shares: wholeNumber(sharesInput), years: yearsToPay(), dateOfBirth: dobInput?.value ?? '',
       });
-      if (deductionEl) deductionEl.textContent = line ? `Monthly salary deduction: ${line}` : '';
+      if (deductionEl) deductionEl.textContent = line ? `If paid by salary deduction: ${line}` : '';
     }
     [sharesInput, yearsInput, dobInput, isatuChk].forEach(el => el?.addEventListener('input', showDeduction));
     isatuChk?.addEventListener('change', showDeduction);
