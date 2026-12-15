@@ -28,6 +28,7 @@ TO_EMAIL = "isatucmpc1964@gmail.com"
 #   TURNSTILE_SECRET
 #   PMES_SESSION_SECRET   (random 32+ bytes; signs the presenter session token)
 #   WEBSITE_APP_PULL_SECRET (random 32+ bytes; shared only with MemberFolio)
+#   PMES_REMINDER_SECRET (random 32+ bytes; shared only with the coop Gmail script, GET /api/reminders/pmes)
 
 # ---- PMES certification quiz (docs/superpowers/specs/2026-10-21-pmes-quiz-design.md) ----
 PMES_DRAW_STATUS = "approved"   # "draft" on preview until the committee approves the bank

@@ -9,6 +9,7 @@ import { issueApplicationNo, normalizeMobile } from './membership/applications';
 import { parseApplicantPhoto, parseApplicationRecord, type WebsiteApplicationRecordInput } from './membership/record';
 import { buildApplicationPdf } from './membership/application-pdf';
 import { pullRoutes } from './membership/pull-routes';
+import { reminderRoutes } from './membership/reminder-routes';
 import { purgeExpiredPayloads } from './membership/retention';
 import { verifyTurnstile } from './turnstile';
 import { pmes } from './pmes/routes';
@@ -27,6 +28,8 @@ export type Env = {
   APPLICATION_PHOTO_UPLOAD?: string;
   PMES_SELF_PACED?: string;
   WEBSITE_APP_PULL_SECRET?: string;
+  /** Bearer secret shared only with the coop Gmail script that emails PMES reminders. */
+  PMES_REMINDER_SECRET?: string;
   MF_PULL_RL: { limit(opts: { key: string }): Promise<{ success: boolean }> };
   PUBLIC_RL: { limit(opts: { key: string }): Promise<{ success: boolean }> };
 };
@@ -198,6 +201,7 @@ async function officePacket(raw: unknown, applicationNo: string, authority?: Aut
 
 app.route('/api/pmes', pmes);
 app.route('/api/mf', pullRoutes);
+app.route('/api/reminders', reminderRoutes);
 app.route('/api/tipline', tipline);
 
 /** 08:00 Asia/Manila: tip line deadline reminders. No-op while the tip line is off or unbound. */

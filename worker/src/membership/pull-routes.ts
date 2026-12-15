@@ -14,7 +14,7 @@ pullRoutes.use('*', async (c, next) => {
   await next();
 });
 
-async function authenticated(header: string | undefined, secret: string): Promise<boolean> {
+export async function authenticated(header: string | undefined, secret: string): Promise<boolean> {
   const token = /^Bearer ([^\s]+)$/i.exec(header ?? '')?.[1] ?? '';
   const encoder = new TextEncoder();
   const [actual, expected] = await Promise.all([token, secret].map(async value =>
