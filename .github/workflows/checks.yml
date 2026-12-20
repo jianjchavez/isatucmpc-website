@@ -1,0 +1,58 @@
+name: Checks
+
+# Runs the site's own checks on every pull request, so a change that breaks
+# types, lint or tests shows red before it can be merged (merge = deploy).
+# deploy.yml runs the same site checks again before it builds and deploys.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  site:
+    name: site checks (astro check + lint + test + build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Type and template check
+        run: pnpm check
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Test
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
+
+  worker:
+    name: forms worker tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Install worker (own lockfile)
+        working-directory: worker
+        run: pnpm install --ignore-workspace --frozen-lockfile --ignore-scripts
+
+      - name: Test
+        working-directory: worker
+        run: pnpm test

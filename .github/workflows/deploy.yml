@@ -27,6 +27,16 @@ jobs:
 
       - run: pnpm install --frozen-lockfile --ignore-scripts
 
+      # Same site checks as checks.yml: a red check stops the deploy.
+      - name: Type and template check
+        run: pnpm check
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Test
+        run: pnpm test
+
       - run: pnpm build
 
       - name: Deploy to Cloudflare Pages
