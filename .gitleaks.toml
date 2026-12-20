@@ -1,0 +1,49 @@
+title = "ISATUCMPC website secret scanning"
+
+[extend]
+useDefault = true
+
+# Based on AccountFolio's runbook rules, with the value as secretGroup so
+# --redact hides the credential itself rather than just the variable name.
+[[rules]]
+id = "coopsuite-env-assignment-inline"
+description = "Credential assigned inline in a runbook or command"
+regex = '''(?i)\b(?:FP_SA_PASSWORD|COOPSUITE_JWT_SECRET|COOPSUITE_CSRF_SECRET|[A-Z_]*HMAC_SECRET|[A-Z_]*_CLIENT_SECRET|[A-Z_]*_PASSWORD)\s*=\s*['"]([^'"\s]{6,})['"]'''
+secretGroup = 1
+
+  [rules.allowlist]
+  regexes = ['''^<[A-Za-z_][A-Za-z0-9_.-]{2,}>$''', '''^replace-me[-a-z]*$''', '''^your-[a-z-]+-here$''', '''^change-in-prod$''', '''^\$\{[A-Za-z_]''']
+
+[[rules]]
+id = "coopsuite-env-assignment-unquoted"
+description = "Unquoted secret or password in environment configuration"
+# Only uppercase environment assignments, optionally exported. TypeScript
+# bindings are not assignments in this format. Quoted credentials remain
+# covered by the rule above. A value starting with < is a doc placeholder.
+regex = '''(?m)^[ \t]*(?:export[ \t]+)?(?:[A-Z0-9_]+_SECRET|[A-Z0-9_]*PASSWORD)[ \t]*=[ \t]*([^\s#'";]{6,})'''
+secretGroup = 1
+
+  [rules.allowlist]
+  regexes = ['''^<[A-Za-z_]''', '''^replace-me[-a-z]*$''', '''^your-[a-z-]+-here$''', '''^change-in-prod$''', '''^\$\{[A-Za-z_]''']
+
+[[rules]]
+id = "account-temp-password"
+description = "Hard-coded provisioning password"
+regex = '''(?i)\btempPassword\s*:\s*['"]([^'"\r\n]{6,})['"]'''
+secretGroup = 1
+
+  [rules.allowlist]
+  regexes = ['''^<[A-Za-z_][A-Za-z0-9_.-]{2,}>$''', '''^replace-me[-a-z]*$''']
+
+[[rules]]
+id = "mssql-sa-connection"
+description = "SQL Server sa credential in a connection string or sqlcmd invocation"
+regex = '''(?i)(?:-U\s+sa\s+-P\s+|\bpassword\s*=\s*)([^;'"\s]{6,})(?:\s*;?\s*(?:server|data source)=|\s|$)'''
+secretGroup = 1
+
+  [rules.allowlist]
+  regexes = ['''^<[A-Za-z_][A-Za-z0-9_.-]{2,}>$''', '''^\$\{?[A-Za-z_]''', '''^replace-me[-a-z]*$''']
+
+[allowlist]
+# gitleaks reports a conflicted merge's paths as b/<path>.
+paths = ['''^(?:b/)?pnpm-lock\.yaml$''', '''^(?:b/)?\.gitleaks\.toml$''']
