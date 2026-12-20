@@ -211,8 +211,11 @@ describe('switch on', () => {
       .bind(id, sessionId, submittedAt).run();
     await attempt('m1', month.id, '2026-11-17T16:30:00.000Z'); // 00:30 on Nov 18 in Manila
     await attempt('d1', day.id, '2026-11-05T03:00:00.000Z');
-    const m = await issueCertificate(db(), 'm1', '2026-11-17T16:30:01.000Z');
-    const d = await issueCertificate(db(), 'd1', '2026-11-05T03:00:01.000Z');
+    // Issue now: certificate links lapse 30 days after issue (capabilityExpired), so
+    // fixed November issue dates made getCertificate return null from mid-December.
+    const issuedNow = new Date().toISOString();
+    const m = await issueCertificate(db(), 'm1', issuedNow);
+    const d = await issueCertificate(db(), 'd1', issuedNow);
     expect((await getVerification(db(), m.no))?.sessionDate).toBe('2026-11-18');
     expect((await getVerification(db(), d.no))?.sessionDate).toBe('2026-11-05');
     // Online certificates print the online presenter's caption (owner ruling 2026-11-17).

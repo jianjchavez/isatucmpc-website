@@ -165,7 +165,8 @@ Applied to every route by Cloudflare Pages:
 
 - **Deploy workflow:** `.github/workflows/deploy.yml` — triggers on push to `main` + manual `workflow_dispatch`. Concurrency group cancels in-progress deploys per ref.
 - **Secret scan:** `.github/workflows/secret-scan.yml` — on every pull request, runs pinned gitleaks 8.24.3 (`.github/scripts/install-gitleaks.sh`, checksum-verified) over only the PR's commits (`.github/scripts/secret-scan.sh`, base..head) with `.gitleaks.toml` (gitleaks defaults plus the CoopSuite rules). Same setup as the CoopSuite app repos. Job name `secret scan (PR commits only)`.
-- **Steps:** `actions/checkout@v6` → `pnpm/action-setup@v6` → `actions/setup-node@v6` (Node 24, pnpm cache) → `pnpm install --frozen-lockfile --ignore-scripts` → `pnpm build` → `npx wrangler@latest pages deploy dist --project-name=isatucmpc --branch=main`.
+- **Checks:** `.github/workflows/checks.yml` — on every pull request, job `site checks (astro check + test + build)` runs `pnpm check` → `pnpm test` → `pnpm build`, and job `forms worker tests` installs the site root, then `worker/` with its own lockfile (`--ignore-workspace`) and runs `./node_modules/.bin/vitest run`. Lint is not gated: `eslint.config.mjs` only parses `.astro`, so `pnpm lint` fails on `.ts` files until a TypeScript parser is added.
+- **Steps:** `actions/checkout@v6` → `pnpm/action-setup@v6` → `actions/setup-node@v6` (Node 24, pnpm cache) → `pnpm install --frozen-lockfile --ignore-scripts` → `pnpm check` → `pnpm test` (a failure stops the deploy) → `pnpm build` → `npx wrangler@latest pages deploy dist --project-name=isatucmpc --branch=main`.
 - **Auth:** secret `CLOUDFLARE_API_TOKEN` + var `CLOUDFLARE_ACCOUNT_ID`.
 - **Branching convention:** feature branch → PR → squash-merge to `main` (auto-deploys to production) → delete branch. Direct push to `main` is blocked; use `gh pr merge`.
 

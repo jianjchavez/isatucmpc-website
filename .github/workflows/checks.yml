@@ -1,0 +1,64 @@
+name: Checks
+
+# Runs the site's own checks on every pull request, so a change that breaks
+# types, tests or the build shows red before it can be merged (merge = deploy).
+# Lint is not here yet: eslint.config.mjs only parses .astro files, so
+# `pnpm lint` fails on every .ts file until a TypeScript parser is added.
+# deploy.yml runs the same site checks again before it builds and deploys.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  site:
+    name: site checks (astro check + test + build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Type and template check
+        run: pnpm check
+
+      - name: Test
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
+
+  worker:
+    name: forms worker tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      # The worker's tests import src/lib/pdf-fill.ts, whose tsconfig extends a
+      # package installed at the site root, so install the root first.
+      - name: Install site root
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Install worker (own lockfile)
+        working-directory: worker
+        run: pnpm install --ignore-workspace --frozen-lockfile --ignore-scripts
+
+      # Call vitest directly: `pnpm test` here would load the root workspace
+      # and stop on its ignored build scripts (pnpm v11, see CLAUDE.md).
+      - name: Test
+        working-directory: worker
+        run: ./node_modules/.bin/vitest run
