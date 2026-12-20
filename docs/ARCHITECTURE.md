@@ -4,7 +4,7 @@
 > site's architecture. Whenever you change the stack, hosting, build/deploy,
 > site structure, components/data, integrations, or security configuration,
 > **update the relevant section here in the same change** (see `CLAUDE.md`).
-> Last verified against the codebase: 2026-12-14.
+> Last verified against the codebase: 2026-12-20.
 
 ---
 
@@ -163,7 +163,8 @@ Applied to every route by Cloudflare Pages:
 
 ## 11. CI/CD
 
-- **Workflow:** `.github/workflows/` — triggers on push to `main` + manual `workflow_dispatch`. Concurrency group cancels in-progress deploys per ref.
+- **Deploy workflow:** `.github/workflows/deploy.yml` — triggers on push to `main` + manual `workflow_dispatch`. Concurrency group cancels in-progress deploys per ref.
+- **Secret scan:** `.github/workflows/secret-scan.yml` — on every pull request, runs pinned gitleaks 8.24.3 (`.github/scripts/install-gitleaks.sh`, checksum-verified) over only the PR's commits (`.github/scripts/secret-scan.sh`, base..head) with `.gitleaks.toml` (gitleaks defaults plus the CoopSuite rules). Same setup as the CoopSuite app repos. Job name `secret scan (PR commits only)`.
 - **Steps:** `actions/checkout@v6` → `pnpm/action-setup@v6` → `actions/setup-node@v6` (Node 24, pnpm cache) → `pnpm install --frozen-lockfile --ignore-scripts` → `pnpm build` → `npx wrangler@latest pages deploy dist --project-name=isatucmpc --branch=main`.
 - **Auth:** secret `CLOUDFLARE_API_TOKEN` + var `CLOUDFLARE_ACCOUNT_ID`.
 - **Branching convention:** feature branch → PR → squash-merge to `main` (auto-deploys to production) → delete branch. Direct push to `main` is blocked; use `gh pr merge`.
