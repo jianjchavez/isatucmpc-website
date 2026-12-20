@@ -18,7 +18,7 @@ describe('pdf-fill', () => {
     const textHex = Buffer.from('APPLICATION NO. APP-2026-0001').toString('hex').toUpperCase();
 
     expect(pdf.getPageCount()).toBe(2);
-    for (const page of pdf.getPages()) {
+    for (const [index, page] of pdf.getPages().entries()) {
       const contents = page.node.Contents();
       expect(contents).toBeInstanceOf(PDFArray);
       if (!(contents instanceof PDFArray)) throw new Error('Expected PDF page contents array');
@@ -27,7 +27,9 @@ describe('pdf-fill', () => {
         .map(stream => Buffer.from(decodePDFRawStream(stream).decode()).toString());
       expect(streams.some(stream => stream.includes(`<${textHex}> Tj`))).toBe(true);
       const noteHex = Buffer.from('for the PMES quiz: isatucmpc.coop/pmes').toString('hex').toUpperCase();
-      expect(streams.some(stream => stream.includes(`${noteHex}> Tj`))).toBe(true); // page 2 prints the note on one line
+      // Page 1 carries the PMES note; page 2 prints the number only, since the note
+      // overprinted the Subscription Agreement's date (#75).
+      expect(streams.some(stream => stream.includes(`${noteHex}> Tj`))).toBe(index === 0);
     }
   });
 });

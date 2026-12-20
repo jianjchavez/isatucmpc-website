@@ -48,6 +48,11 @@ jobs:
         with:
           node-version: '24'
 
+      # The worker's tests import src/lib/pdf-fill.ts, whose tsconfig extends a
+      # package installed at the site root, so install the root first.
+      - name: Install site root
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
       - name: Install worker (own lockfile)
         working-directory: worker
         run: pnpm install --ignore-workspace --frozen-lockfile --ignore-scripts
