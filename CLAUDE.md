@@ -39,3 +39,17 @@ no structural impact), you don't need to touch the doc — use judgment.
 - **Shared checkout:** other sessions may use this same working directory. Before
   switching branches or writing, re-check `git status` / branch / running servers
   to avoid clobbering a parallel session.
+
+## Model routing for helpers
+
+When you start a helper (subagent), set its model by the kind of work. This steers helpers only: it cannot change the session's own model.
+
+| Work | Model |
+|---|---|
+| Planning, architecture, hard multi-file changes | `opus` or `fable` |
+| Routine code, tests, components, docs and comments | `sonnet` |
+| Sorting, extraction, summarising | `haiku` |
+
+- If the work fits two rows, use the higher one.
+- A helper file in `.claude/agents/` with its own `model:` line keeps that model.
+- Use the family name, not a version number, so this rule does not go stale.
